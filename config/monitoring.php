@@ -341,24 +341,28 @@ return [
     */
     'advisories' => [
         'enabled' => filter_var(env('MONITOR_ADVISORIES_ENABLED', true), FILTER_VALIDATE_BOOL),
-        'sources' => array_values(array_filter(array_map('trim', explode(',', (string) env('MONITOR_ADVISORY_SOURCES', 'nvd,github,ubuntu,kev,aws,jvn'))))),
+        'sources' => array_values(array_filter(array_map('trim', explode(',', (string) env('MONITOR_ADVISORY_SOURCES', 'nvd,github,phpsrc,ubuntu,kev,aws,jvn'))))),
         'initial_lookback_days' => (int) env('MONITOR_ADVISORY_LOOKBACK_DAYS', 30),
         'http_timeout_seconds' => 20,
         'user_agent' => 'sakemaru-insights-monitor/1.0 (+https://sakemaru.ai)',
-        // 製品の対応表。NVD は CPE 前方一致（virtualMatchString）、JVN はキーワード、KEV はベンダー/製品名の部分一致
+        // NVD: 公開からこの日数以内の CVE だけ保存（CPE の後付けを拾うため、取得期間ではなく公開日からの日数で切る）
+        'nvd_max_age_days' => (int) env('MONITOR_ADVISORY_NVD_MAX_AGE_DAYS', 120),
+        // 製品の対応表。NVD は CPE 前方一致（virtualMatchString）、JVN はキーワード、KEV はベンダー/製品名の部分一致。
+        // nvd_pending は CPE 未付与（NVD の分析前）の CVE を拾う条件: キーワード検索の結果を、採番機関（CNA, sourceIdentifier）と本文の製品名で絞る
         'products' => [
-            'apache' => ['label' => 'Apache HTTP Server', 'cpe' => 'cpe:2.3:a:apache:http_server', 'jvn' => 'Apache HTTP Server', 'kev' => ['apache http server', 'apache httpd'], 'deb' => ['apache2']],
-            'php' => ['label' => 'PHP', 'cpe' => 'cpe:2.3:a:php:php', 'jvn' => 'PHP', 'kev' => ['php'], 'deb' => ['php']],
+            'apache' => ['label' => 'Apache HTTP Server', 'cpe' => 'cpe:2.3:a:apache:http_server', 'nvd_pending' => ['keyword' => 'Apache HTTP Server', 'cna' => ['security@apache.org']], 'jvn' => 'Apache HTTP Server', 'kev' => ['apache http server', 'apache httpd'], 'deb' => ['apache2']],
+            'php' => ['label' => 'PHP', 'cpe' => 'cpe:2.3:a:php:php', 'nvd_pending' => ['keyword' => 'PHP', 'cna' => ['security@php.net']], 'jvn' => 'PHP', 'kev' => ['php'], 'deb' => ['php']],
             'laravel' => ['label' => 'Laravel', 'cpe' => 'cpe:2.3:a:laravel:laravel', 'jvn' => 'Laravel', 'kev' => ['laravel'], 'composer' => ['laravel/framework']],
             'livewire' => ['label' => 'Livewire', 'cpe' => 'cpe:2.3:a:livewire:livewire', 'jvn' => 'Livewire', 'kev' => ['livewire'], 'composer' => ['livewire/livewire']],
-            'openssl' => ['label' => 'OpenSSL', 'cpe' => 'cpe:2.3:a:openssl:openssl', 'jvn' => 'OpenSSL', 'kev' => ['openssl'], 'deb' => ['openssl', 'libssl']],
+            'openssl' => ['label' => 'OpenSSL', 'cpe' => 'cpe:2.3:a:openssl:openssl', 'nvd_pending' => ['keyword' => 'OpenSSL', 'cna' => ['openssl-security@openssl.org']], 'jvn' => 'OpenSSL', 'kev' => ['openssl'], 'deb' => ['openssl', 'libssl']],
             'ubuntu' => ['label' => 'Ubuntu', 'cpe' => null /* NVD は古い CVE の更新が大量に混ざるため USN に任せる */, 'jvn' => null, 'kev' => ['ubuntu', 'linux kernel'], 'deb' => ['linux-image', 'systemd', 'sudo', 'glibc', 'libc6', 'bash', 'curl', 'libcurl']],
-            'mysql' => ['label' => 'MySQL', 'cpe' => 'cpe:2.3:a:oracle:mysql', 'jvn' => 'MySQL', 'kev' => ['mysql'], 'deb' => ['mysql']],
+            'mysql' => ['label' => 'MySQL', 'cpe' => 'cpe:2.3:a:oracle:mysql', 'nvd_pending' => ['keyword' => 'MySQL Server', 'cna' => ['secalert_us@oracle.com']], 'jvn' => 'MySQL', 'kev' => ['mysql'], 'deb' => ['mysql']],
             'aws' => ['label' => 'AWS', 'cpe' => null, 'jvn' => null, 'kev' => ['amazon', 'aws'], 'deb' => []],
         ],
         'endpoints' => [
             'nvd' => 'https://services.nvd.nist.gov/rest/json/cves/2.0',
             'github' => 'https://api.github.com/advisories',
+            'phpsrc' => 'https://api.github.com/repos/php/php-src/security-advisories',
             'ubuntu' => 'https://ubuntu.com/security/notices.json',
             'kev' => 'https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json',
             'aws' => 'https://aws.amazon.com/security/security-bulletins/rss/feed/',
@@ -366,7 +370,7 @@ return [
             'epss' => 'https://api.first.org/data/v1/epss',
         ],
         'nvd_api_key_env' => 'MONITOR_NVD_API_KEY',      // 任意。無い場合は 6 秒間隔で呼ぶ（公開レート制限）
-        'github_token_env' => 'MONITOR_GITHUB_TOKEN',    // 任意。無い場合は 60 回/時の匿名枠
+        'github_token_env' => 'MONITOR_GITHUB_TOKEN',    // 任意。無い場合は 60 回/時の匿名枠（github・phpsrc で共用）
         'composer_lock' => env('MONITOR_ADVISORY_COMPOSER_LOCK', base_path('composer.lock')),
         'fetch_log_keep' => 300,
         // 監視項目 monitor.advisories: 未確認の「重大」「悪用確認（KEV）」「導入版が影響範囲」で警告

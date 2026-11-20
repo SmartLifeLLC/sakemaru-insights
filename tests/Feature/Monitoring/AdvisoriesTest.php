@@ -15,7 +15,7 @@ use Carbon\CarbonImmutable;
 use Illuminate\Support\Facades\Http;
 use Livewire\Livewire;
 
-/** 脆弱性情報の収集（6 情報源・導入版照合・KEV/EPSS 付与）、画面、監視項目、ダッシュボードの 1 行。 */
+/** 脆弱性情報の収集（7 情報源・導入版照合・KEV/EPSS 付与）、画面、監視項目、ダッシュボードの 1 行。 */
 class AdvisoriesTest extends MonitoringTestCase
 {
     private function fixture(string $name): string
@@ -29,6 +29,7 @@ class AdvisoriesTest extends MonitoringTestCase
             // NVD は製品（CPE）ごとに問い合わせる。PHP の問い合わせだけ結果を返す
             'services.nvd.nist.gov/*' => fn ($req) => str_contains(urldecode($req->url()), 'cpe:2.3:a:php:php') ? Http::response($this->fixture('nvd.json'), 200) : Http::response('{"vulnerabilities":[]}', 200),
             'api.github.com/advisories*' => Http::response($this->fixture('github.json'), 200),
+            'api.github.com/repos/php/php-src/*' => Http::response($this->fixture('phpsrc.json'), 200),
             'ubuntu.com/security/notices.json*' => Http::response($this->fixture('ubuntu.json'), 200),
             'www.cisa.gov/*' => Http::response($this->fixture('kev.json'), 200),
             'aws.amazon.com/*' => Http::response($this->fixture('aws.xml'), 200, ['Content-Type' => 'application/rss+xml']),
@@ -57,7 +58,7 @@ class AdvisoriesTest extends MonitoringTestCase
         $this->fakeAll();
         $now = CarbonImmutable::parse('2026-11-05 03:00:00', 'UTC');
         $res = app(AdvisoryFetcher::class)->run($now);
-        $this->assertSame(['OK', 'OK', 'OK', 'OK', 'OK', 'OK'], array_column($res, 'status'), json_encode($res, JSON_UNESCAPED_UNICODE));
+        $this->assertSame(['OK', 'OK', 'OK', 'OK', 'OK', 'OK', 'OK'], array_column($res, 'status'), json_encode($res, JSON_UNESCAPED_UNICODE));
 
         // NVD: PHP の CVE 2 件。導入 PHP（8.x）が 8.0.0〜99.0.0 の範囲に入る方だけ installed_affected
         $php = Advisory::query()->where('source', 'nvd')->where('external_id', 'CVE-2026-10001')->sole();
@@ -75,6 +76,17 @@ class AdvisoriesTest extends MonitoringTestCase
         $this->assertSame(['laravel'], $gh[0]->components_json);
         $this->assertFalse($gh[1]->installed_affected);
         $this->assertSame('MEDIUM', $gh[1]->severity, 'moderate → MEDIUM');
+
+        // php-src: 期間内に更新された 2 件。導入 PHP が範囲内なら installed_affected。CVSS は v4（cvss_severities）から取る
+        $src = Advisory::query()->where('source', 'phpsrc')->orderBy('external_id')->get();
+        $this->assertSame(['GHSA-php-0001', 'GHSA-php-0002'], $src->pluck('external_id')->all(), '期間より前に更新されたもの（GHSA-php-0003）は保存しない');
+        $this->assertSame('CRITICAL', $src[0]->severity);
+        $this->assertSame(9.2, $src[0]->cvss);
+        $this->assertSame('CVE-2026-60001', $src[0]->cve_id);
+        $this->assertSame(['php'], $src[0]->components_json);
+        $this->assertTrue($src[0]->installed_affected);
+        $this->assertSame('php/sapi-fpm', $src[0]->affected_json[0]['package']);
+        $this->assertFalse($src[1]->installed_affected, '別の系列だけの問題は導入版に影響しない');
 
         // Ubuntu: apache2 の USN だけ（導入版 8.5 < 修正版 8.9 → 影響）。古い通知と無関係パッケージは除外
         $usn = Advisory::query()->where('source', 'ubuntu')->get();
@@ -104,7 +116,7 @@ class AdvisoriesTest extends MonitoringTestCase
         $this->assertEqualsWithDelta(0.91234, $php->fresh()->epss, 0.00001);
 
         // 取得履歴と、再実行しても二重登録にならない（状態は保持）
-        $this->assertSame(6, AdvisoryFetch::query()->where('status', 'OK')->count());
+        $this->assertSame(7, AdvisoryFetch::query()->where('status', 'OK')->count());
         $total = Advisory::query()->count();
         app(AdvisoryService::class)->setStatus($php, 'ACKNOWLEDGED', ['id' => 1, 'name' => 't'], null);
         $res2 = app(AdvisoryFetcher::class)->run($now->addHours(6));
@@ -114,6 +126,58 @@ class AdvisoriesTest extends MonitoringTestCase
 
         // 秘密値（API キー）を外部へ送るヘッダは設定時だけ。未設定なら apiKey ヘッダ無し
         Http::assertSent(fn ($req) => str_contains($req->url(), 'services.nvd.nist.gov') && ! $req->hasHeader('apiKey'));
+    }
+
+    /** 公開の数日後に NVD が CPE を付けた CVE を、後続の取得（期間は前回の 1 日前から）で取りこぼさない */
+    public function test_nvd_keeps_cve_whose_cpe_was_added_days_after_publication(): void
+    {
+        $late = ['vulnerabilities' => [['cve' => [
+            'id' => 'CVE-2026-70001', 'published' => '2026-10-20T10:00:00.000', 'lastModified' => '2026-11-05T01:00:00.000',
+            'descriptions' => [['lang' => 'en', 'value' => 'In PHP, late analysed issue.']],
+            'metrics' => ['cvssMetricV31' => [['cvssData' => ['baseScore' => 7.5, 'baseSeverity' => 'HIGH']]]],
+            'configurations' => [['nodes' => [['cpeMatch' => [['vulnerable' => true, 'criteria' => 'cpe:2.3:a:php:php:*:*:*:*:*:*:*:*', 'versionStartIncluding' => '8.0.0', 'versionEndExcluding' => '99.0.0']]]]]],
+        ]]]];
+        $this->fakeAll(['services.nvd.nist.gov/*' => fn ($req) => str_contains(urldecode($req->url()), 'virtualMatchString=cpe:2.3:a:php:php') ? Http::response($late, 200) : Http::response('{"vulnerabilities":[]}', 200)]);
+        $now = CarbonImmutable::parse('2026-11-05 03:00:00', 'UTC');
+        // 取得期間は 11/04 から（公開 10/20 は期間より前）
+        $res = app(AdvisoryFetcher::class)->run($now, ['nvd'], $now->subDay());
+        $this->assertSame('OK', $res['nvd']['status'], json_encode($res, JSON_UNESCAPED_UNICODE));
+        $row = Advisory::query()->where('source', 'nvd')->sole();
+        $this->assertSame('CVE-2026-70001', $row->external_id);
+        $this->assertTrue($row->installed_affected);
+
+        // 公開から nvd_max_age_days を過ぎた古い CVE の更新は保存しない
+        Advisory::query()->delete();
+        config()->set('monitoring.advisories.nvd_max_age_days', 10);
+        app(AdvisoryFetcher::class)->run($now, ['nvd'], $now->subDay());
+        $this->assertSame(0, Advisory::query()->count());
+    }
+
+    /** NVD が分析する前（CPE 未付与）の CVE を、製品名キーワード＋採番機関で拾う。他製品の一致は捨てる */
+    public function test_nvd_picks_up_cves_without_cpe_by_keyword_and_cna(): void
+    {
+        $cve = fn (string $id, string $cna, string $desc, array $extra = []) => ['cve' => $extra + [
+            'id' => $id, 'sourceIdentifier' => $cna, 'vulnStatus' => 'Awaiting Analysis', 'published' => '2026-11-04T10:00:00.000', 'lastModified' => '2026-11-04T10:00:00.000',
+            'descriptions' => [['lang' => 'en', 'value' => $desc]],
+            'metrics' => ['cvssMetricV40' => [['cvssData' => ['baseScore' => 9.2, 'baseSeverity' => 'CRITICAL']]]],
+        ]];
+        $pending = ['vulnerabilities' => [
+            $cve('CVE-2026-80001', 'security@apache.org', 'HTTP request smuggling in mod_proxy of Apache HTTP Server 2.4.x.'),
+            $cve('CVE-2026-80002', 'security@apache.org', 'SSRF in Apache NiFi when proxied by Apache HTTP Server.', ['configurations' => [['nodes' => []]]]),
+            $cve('CVE-2026-80003', 'security-advisories@github.com', 'A module for Apache HTTP Server by a third party.'),
+            $cve('CVE-2026-80004', 'security@apache.org', 'Improper authentication in Apache Camel.'),
+        ]];
+        $this->fakeAll(['services.nvd.nist.gov/*' => fn ($req) => str_contains(urldecode($req->url()), 'keywordSearch=Apache HTTP Server') ? Http::response($pending, 200) : Http::response('{"vulnerabilities":[]}', 200)]);
+        $now = CarbonImmutable::parse('2026-11-05 03:00:00', 'UTC');
+        $res = app(AdvisoryFetcher::class)->run($now, ['nvd']);
+        $this->assertSame('OK', $res['nvd']['status'], json_encode($res, JSON_UNESCAPED_UNICODE));
+        $row = Advisory::query()->where('source', 'nvd')->sole();
+        $this->assertSame('CVE-2026-80001', $row->external_id, 'CPE 付与済み・別の採番機関・本文に製品名なし は保存しない');
+        $this->assertSame('CRITICAL', $row->severity);
+        $this->assertSame(['apache'], $row->components_json);
+        $this->assertFalse($row->installed_affected);
+        $this->assertStringContainsString('CPE 未付与', $row->affected_json[0]['note']);
+        Http::assertSent(fn ($req) => str_contains(urldecode($req->url()), 'keywordSearch=Apache HTTP Server') && str_contains($req->url(), 'pubStartDate=') && str_contains($req->url(), 'keywordExactMatch'));
     }
 
     public function test_failed_source_is_recorded_and_others_continue(): void

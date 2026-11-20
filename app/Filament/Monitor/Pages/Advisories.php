@@ -24,7 +24,7 @@ class Advisories extends MonitorPage
 
     protected static string $navKey = 'advisories';
 
-    protected static string $description = 'NVD・GitHub Advisory・Ubuntu USN・CISA KEV・AWS・JVN から収集した、Apache / PHP / Laravel / Livewire / Ubuntu / OpenSSL / MySQL / AWS の脆弱性情報です。';
+    protected static string $description = 'NVD・GitHub Advisory・php-src・Ubuntu USN・CISA KEV・AWS・JVN から収集した、Apache / PHP / Laravel / Livewire / Ubuntu / OpenSSL / MySQL / AWS の脆弱性情報です。';
 
     protected string $view = 'monitor.pages.advisories';
 

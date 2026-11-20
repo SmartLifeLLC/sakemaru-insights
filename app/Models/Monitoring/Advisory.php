@@ -9,7 +9,7 @@ class Advisory extends MonitorModel
 
     public const SEVERITIES = ['CRITICAL' => '重大', 'HIGH' => '高', 'MEDIUM' => '中', 'LOW' => '低', 'UNKNOWN' => '未評価'];
 
-    public const SOURCES = ['nvd' => 'NVD', 'github' => 'GitHub Advisory', 'ubuntu' => 'Ubuntu USN', 'kev' => 'CISA KEV', 'aws' => 'AWS Security', 'jvn' => 'JVN iPedia'];
+    public const SOURCES = ['nvd' => 'NVD', 'github' => 'GitHub Advisory', 'phpsrc' => 'PHP (php-src)', 'ubuntu' => 'Ubuntu USN', 'kev' => 'CISA KEV', 'aws' => 'AWS Security', 'jvn' => 'JVN iPedia'];
 
     protected $table = 'monitor_advisories';
 
