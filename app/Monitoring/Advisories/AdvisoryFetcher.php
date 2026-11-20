@@ -9,6 +9,7 @@ use App\Monitoring\Advisories\Sources\GithubSource;
 use App\Monitoring\Advisories\Sources\JvnSource;
 use App\Monitoring\Advisories\Sources\KevSource;
 use App\Monitoring\Advisories\Sources\NvdSource;
+use App\Monitoring\Advisories\Sources\PhpSrcSource;
 use App\Monitoring\Advisories\Sources\UbuntuSource;
 use Carbon\CarbonImmutable;
 use Illuminate\Support\Facades\Http;
@@ -22,7 +23,7 @@ use Illuminate\Support\Facades\Http;
  */
 class AdvisoryFetcher
 {
-    public const SOURCES = ['nvd' => NvdSource::class, 'github' => GithubSource::class, 'ubuntu' => UbuntuSource::class, 'kev' => KevSource::class, 'aws' => AwsSource::class, 'jvn' => JvnSource::class];
+    public const SOURCES = ['nvd' => NvdSource::class, 'github' => GithubSource::class, 'phpsrc' => PhpSrcSource::class, 'ubuntu' => UbuntuSource::class, 'kev' => KevSource::class, 'aws' => AwsSource::class, 'jvn' => JvnSource::class];
 
     public function __construct(private readonly Environment $env) {}
 

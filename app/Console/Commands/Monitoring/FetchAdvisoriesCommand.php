@@ -15,11 +15,11 @@ use Illuminate\Console\Command;
 class FetchAdvisoriesCommand extends Command
 {
     protected $signature = 'monitor:fetch-advisories
-        {--source=* : 情報源キー（nvd,github,ubuntu,kev,aws,jvn）で絞る}
+        {--source=* : 情報源キー（nvd,github,phpsrc,ubuntu,kev,aws,jvn）で絞る}
         {--since= : この日時（UTC）以降を取り直す。例 2026-10-01}
         {--ignore-owner : owner 判定を無視（ローカル検証用）}';
 
-    protected $description = '公開情報源から脆弱性情報を収集する（NVD / GitHub Advisory / Ubuntu USN / CISA KEV / AWS / JVN）';
+    protected $description = '公開情報源から脆弱性情報を収集する（NVD / GitHub Advisory / php-src / Ubuntu USN / CISA KEV / AWS / JVN）';
 
     public function handle(AdvisoryFetcher $fetcher, SiteRegistry $sites): int
     {

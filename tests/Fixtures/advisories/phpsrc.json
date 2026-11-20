@@ -1,0 +1,10 @@
+[
+ {"ghsa_id":"GHSA-php-0001","cve_id":"CVE-2026-60001","summary":"PHP-FPM request smuggling (test)","description":"Unread request body is not drained before reusing a persistent connection.","severity":"critical","state":"published","html_url":"https://github.com/php/php-src/security/advisories/GHSA-php-0001","published_at":"2026-11-04T14:00:00Z","updated_at":"2026-11-04T19:00:00Z","withdrawn_at":null,
+  "cvss":{"vector_string":null,"score":null},"cvss_severities":{"cvss_v3":{"vector_string":null,"score":null},"cvss_v4":{"vector_string":"CVSS:4.0/AV:N/AC:L/AT:P/PR:N/UI:N/VC:H/VI:H/VA:H/SC:N/SI:N/SA:N","score":9.2}},
+  "vulnerabilities":[{"package":{"ecosystem":"php","name":"sapi-fpm"},"vulnerable_version_range":">= 5.6.0, < 5.6.41","patched_versions":"5.6.41"},{"package":{"ecosystem":"php","name":"sapi-fpm"},"vulnerable_version_range":">= 8.0.0, < 99.0.0","patched_versions":"99.0.0"}]},
+ {"ghsa_id":"GHSA-php-0002","cve_id":"CVE-2026-60002","summary":"Issue only in a future branch (test)","description":"x","severity":"medium","state":"published","html_url":"https://github.com/php/php-src/security/advisories/GHSA-php-0002","published_at":"2026-11-04T14:00:00Z","updated_at":"2026-11-04T18:00:00Z","withdrawn_at":null,
+  "cvss":{"vector_string":null,"score":null},"cvss_severities":{"cvss_v4":{"score":6.3}},
+  "vulnerabilities":[{"package":{"ecosystem":"php","name":"ext-uri"},"vulnerable_version_range":">= 99.1.0, < 99.1.5","patched_versions":"99.1.5"}]},
+ {"ghsa_id":"GHSA-php-0003","cve_id":null,"summary":"Old advisory outside the window (test)","description":"x","severity":"high","state":"published","html_url":"https://github.com/php/php-src/security/advisories/GHSA-php-0003","published_at":"2026-01-01T00:00:00Z","updated_at":"2026-01-02T00:00:00Z","withdrawn_at":null,
+  "cvss":{"score":8.0},"vulnerabilities":[{"package":{"ecosystem":"php","name":"engine"},"vulnerable_version_range":">= 8.0.0, < 99.0.0","patched_versions":"99.0.0"}]}
+]
