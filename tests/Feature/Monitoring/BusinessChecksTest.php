@@ -602,4 +602,57 @@ class BusinessChecksTest extends MonitoringTestCase
         $this->assertSame('HEALTHY', $this->only($this->exec(new \App\Monitoring\Checks\Trade\DailyReportCheck, '2026-11-02 08:00')));
         $this->assertSame(0, \App\Monitoring\Checks\Trade\TradeCheck::completedCount(['failed' => 2, 'running' => 1]));
     }
+
+    /** MON-000138: 訓練取引（ヘッダー f16=1）と日締め再掲（WBRT0085）を期待値に含めない。 */
+    public function test_trade_coupon_daily_excludes_training_and_daily_close_rows(): void
+    {
+        $this->sourceTable('ret_tm_receive_requests', fn ($t) => [$t->id(), $t->string('receive_mode'), $t->string('execution_status'), $t->date('target_business_date')->nullable(), $t->dateTime('scheduled_at')->nullable()]);
+        $this->sourceTable('ret_tm_received_raw_rows', fn ($t) => [$t->id(), $t->unsignedBigInteger('tm_received_source_file_id'), $t->string('data_category'), $t->string('row_type')->nullable(), $t->string('store_code')->nullable(), $t->string('terminal_no')->nullable(), $t->date('business_date')->nullable(), $t->string('transaction_no')->nullable(), $t->text('raw_payload_json')->nullable()]);
+        $this->sourceTable('ret_tm_received_raw_search_rows', fn ($t) => [$t->unsignedBigInteger('raw_row_id')->primary(), $t->string('data_category'), $t->string('row_type'), $t->date('business_date')->nullable(), $t->string('store_code')->nullable(), $t->text('coupon_key')->nullable(), $t->bigInteger('coupon_discount')->nullable(), $t->decimal('coupon_quantity', 12, 3)->nullable()]);
+        $this->sourceTable('ret_coupon_campaigns', fn ($t) => [$t->id(), $t->string('campaign_number'), $t->string('instore_code'), $t->decimal('discount_amount', 12, 2)]);
+        $this->sourceTable('ret_stores', fn ($t) => [$t->id(), $t->string('pos_store_code')]);
+        $this->sourceTable('ret_app_coupon_usage_daily_statistics', fn ($t) => [$t->id(), $t->date('business_date'), $t->unsignedBigInteger('ret_store_id'), $t->unsignedBigInteger('coupon_campaign_id'), $t->integer('usage_count'), $t->decimal('coupon_quantity', 12, 3), $t->integer('transaction_count'), $t->integer('item_discount_amount')]);
+
+        $d = '2026-12-02';
+        $jan = '9800010120054';
+        $this->sourceInsert('ret_tm_receive_requests', ['receive_mode' => 'daily_close', 'execution_status' => 'SUCCESS', 'target_business_date' => $d]);
+        $this->sourceInsert('ret_coupon_campaigns', ['id' => 657, 'campaign_number' => '0001012', 'instore_code' => $jan, 'discount_amount' => 50]);
+        $this->sourceInsert('ret_stores', ['id' => 2, 'pos_store_code' => '002']);
+        $id = 0;
+        $row = function (int $file, string $cat, string $type, string $terminal, string $txn, ?string $f16 = null, int $disc = -50) use (&$id, $d, $jan) {
+            $id++;
+            $this->sourceInsert('ret_tm_received_raw_rows', ['id' => $id, 'tm_received_source_file_id' => $file, 'data_category' => $cat, 'row_type' => $type, 'store_code' => '000002', 'terminal_no' => $terminal, 'business_date' => $d, 'transaction_no' => $txn, 'raw_payload_json' => $type === '00' ? json_encode(['f16' => $f16]) : '{}']);
+            if ($type === '01') {
+                $this->sourceInsert('ret_tm_received_raw_search_rows', ['raw_row_id' => $id, 'data_category' => $cat, 'row_type' => '01', 'business_date' => $d, 'store_code' => '000002', 'coupon_key' => $jan, 'coupon_discount' => $disc, 'coupon_quantity' => 1]);
+            }
+        };
+        // 通常取引 7921（端末 0002）: WBRT0088 と、日締め WBRT0085 の再掲
+        $row(81935, 'WBRT0088', '00', '0002', '7921', '0');
+        $row(81935, 'WBRT0088', '01', '0002', '7921');
+        $row(81990, 'WBRT0085', '00', '0002', '7921', '0');
+        $row(81990, 'WBRT0085', '01', '0002', '7921');
+        // 訓練取引 0885（端末 0001）: 同じく両方に載る
+        $row(81960, 'WBRT0088', '00', '0001', '0885', '1');
+        $row(81960, 'WBRT0088', '01', '0001', '0885');
+        $row(81990, 'WBRT0085', '00', '0001', '0885', '1');
+        $row(81990, 'WBRT0085', '01', '0001', '0885');
+
+        $c = new Trade\CouponDailyCheck;
+        $this->sourceInsert('ret_app_coupon_usage_daily_statistics', ['id' => 39041, 'business_date' => $d, 'ret_store_id' => 2, 'coupon_campaign_id' => 657, 'usage_count' => 1, 'coupon_quantity' => 1, 'transaction_count' => 1, 'item_discount_amount' => 50]);
+        $r = $this->exec($c, '2026-12-03 00:53');
+        $this->assertSame('HEALTHY', $this->only($r), '訓練取引と日締め再掲を除くと保存値（1 明細・1 取引・50 円）と一致');
+        $this->assertSame(1, $r->observations[0]->metrics['expected_groups']);
+
+        // 別端末の同じ取引番号は別取引として数える（保存値 1 のままなら不一致）
+        $row(81961, 'WBRT0088', '00', '0001', '7921', '0');
+        $row(81961, 'WBRT0088', '01', '0001', '7921');
+        $this->assertSame('VIOLATION', $this->only($this->exec($c, '2026-12-03 00:53')), '端末が違えば別取引');
+        \Illuminate\Support\Facades\DB::connection('monitor_source')->table('ret_app_coupon_usage_daily_statistics')->update(['usage_count' => 2, 'coupon_quantity' => 2, 'transaction_count' => 2, 'item_discount_amount' => 100]);
+        $this->assertSame('HEALTHY', $this->only($this->exec($c, '2026-12-03 00:53')));
+
+        // 取引数は合うが値引額が違う: 既定（4 指標）は不一致、strict_metrics=false は取引数だけを見る
+        \Illuminate\Support\Facades\DB::connection('monitor_source')->table('ret_app_coupon_usage_daily_statistics')->update(['item_discount_amount' => 150]);
+        $this->assertSame('VIOLATION', $this->only($this->exec($c, '2026-12-03 00:53')));
+        $this->assertSame('HEALTHY', $this->only($this->exec($c, '2026-12-03 00:53', ['strict_metrics' => false])));
+    }
 }

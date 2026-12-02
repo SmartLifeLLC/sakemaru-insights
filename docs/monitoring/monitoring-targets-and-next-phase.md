@@ -10,7 +10,7 @@
 
 | サイト | キー | 内容 | 判定開始 / 間隔 | 対処手順 | 状態 |
 | --- | --- | --- | --- | --- | --- |
-| TRADE | `trade.coupon_daily` | クーポン日別統計（店舗×企画）と元POS raw の照合 | 翌 00:50〜 / 30分 | RB-01 | 実装済。主指標 transaction_count、4指標厳密比較は `strict_metrics`（参照実装突合後に有効化） |
+| TRADE | `trade.coupon_daily` | クーポン日別統計（店舗×企画）と元POS raw の照合 | 翌 00:50〜 / 30分 | RB-01 | 実装済。期待値は WBRT0088 の通常取引（訓練取引を除く）から乃蓮の集計と同じ式で作り、4指標を比較（`strict_metrics=false` で取引数のみ）。2026-12-03 MON-000138 の誤検知対応 |
 | TRADE | `trade.member_daily` | 元データがある店舗・営業日の会員日別統計行の存在 | 翌 00:45〜 / 30分 | RB-02 | 実装済 |
 | TRADE | `trade.hourly_receive` | 時刻指定（target_hour）受信リクエストの完了。他経路（5分受信）成功ありは WARNING | 対象時刻＋1h＋15分 / 5分 | RB-03 | 実装済 |
 | TRADE | `trade.transfer_pending` | 店舗同期・受信リクエストの滞留（PENDING/BEFORE_RUNNING 15分超、RUNNING 2h超） | 常時 / 5分 | RB-04 | 実装済 |

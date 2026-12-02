@@ -39,7 +39,7 @@
 
 | check_key | 内容 | 根拠テーブル | 判定 | 状態 |
 | --- | --- | --- | --- | --- |
-| trade.coupon_daily | クーポン日別統計 vs 元POS | ret_app_coupon_usage_daily_statistics, ret_tm_received_raw_sale_items, ret_coupon_campaigns, ret_stores | 翌 00:50 以降、不一致 ERROR | 実装済（主指標 transaction_count） |
+| trade.coupon_daily | クーポン日別統計 vs 元POS | ret_app_coupon_usage_daily_statistics, ret_tm_received_raw_search_rows, ret_tm_received_raw_rows（WBRT0088・訓練取引を除く）, ret_coupon_campaigns, ret_stores | 翌 00:50 以降、不一致 ERROR | 実装済（4指標。2026-12-03 に期待値を乃蓮の集計条件へ統一） |
 | trade.member_daily | 会員日別統計行の存在 | ret_app_member_daily_statistics, ret_pos_member_purchases | 翌 00:45 以降、欠落 ERROR | 実装済 |
 | trade.hourly_receive | 時刻指定受信の完了 | ret_tm_receive_requests | 締切後、他経路成功ありは WARNING | 実装済 |
 | trade.transfer_pending | 送受信の滞留 | ret_tm_store_sync_requests, ret_tm_receive_requests | 15分/2h 超 ERROR | 実装済 |
