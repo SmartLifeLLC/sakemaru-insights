@@ -230,7 +230,7 @@ class RunbookRegistry
                 'recovery_procedure' => '再適用は勘定衆の外部連携画面から行う。',
                 'verification_steps' => '同じ連携種別の最新が APPLYING_SUCCESS になり、監視が HEALTHY に戻る。',
                 'escalation' => '勘定衆 担当 → 連携先窓口',
-                'prevention_notes' => '',
+                'prevention_notes' => '共通仕様の売上Web取込で「受注バラ数量」列が欠落し、全件数が0の検証エラーが監視期間（既定24時間）に1件だけなら、その取込を除いて判定する。直前が成功なら同じ連携に正常を記録し、ほかに対象がなければその連携の復旧は記録しない。期間内に同じエラーが2件以上あれば最新の状態を判定する。先の1件が期間外に出ると単発扱いに戻るため、期間をまたいだ再発は連続エラーに数えない。',
             ],
             'RB-19' => [
                 'title' => 'サーバー資源の逼迫・プロセス停止（CPU・メモリ・ディスク・Apache・PHP-FPM・supervisord）',
