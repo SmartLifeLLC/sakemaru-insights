@@ -11,10 +11,14 @@ use App\Monitoring\Services\Observation;
 /**
  * core.external_collaboration: 外部連携取込（external_collaboration_data）。種類（edi_type）×連携先ごとの最新状態で判定。
  * VALIDATION_ERROR / APPLY_ERROR → ERROR。APPLY_WAIT・VALIDATING 等が 2 時間超 → WARNING。成功でも failed_count>0 → WARNING。
+ * 共通仕様の売上Web取込で受注バラ数量列の欠落が単発なら、同じ連携の直前の監視対象を判定する。
  * 飛脚（MOBILE_COLLECT）分は飛脚側の delivery.external_sync で扱うため除外する。
  */
 class ExternalCollaborationCheck extends BusinessCheck
 {
+    // Core は例外のメッセージとスタックを CR 2 個で区切って保存する。
+    private const MISSING_ORDER_PIECES = 'Undefined array key "受注バラ数量"'."\r\r";
+
     public function definition(): CheckDefinition
     {
         return new CheckDefinition('core.external_collaboration', 'CORE', '外部連携取込', '外部連携データ（売上・入金・仕入・支払等）の取込失敗', 1, 600, 600, 'RB-18', false, false, 1, true,
@@ -28,8 +32,22 @@ class ExternalCollaborationCheck extends BusinessCheck
         $placeholders = $exclude ? implode(',', array_fill(0, count($exclude), '?')) : "''";
         $rows = $ctx->source()->select("SELECT d.id, d.edi_type, d.external_collaboration_partner AS partner, d.status, d.total_lines, d.success_count, d.failed_count, d.created_at, SUBSTR(d.debug_message, 1, 300) AS msg
             FROM external_collaboration_data d
-            JOIN (SELECT MAX(id) AS max_id FROM external_collaboration_data WHERE created_at >= ? AND COALESCE(external_collaboration_partner, '') NOT IN ({$placeholders}) GROUP BY edi_type, external_collaboration_partner) m ON m.max_id = d.id",
-            array_merge([$since], $exclude));
+            JOIN (
+                SELECT CASE WHEN SUM(missing_column) = 1 THEN MAX(CASE WHEN missing_column = 0 THEN id END)
+                            ELSE MAX(id) END AS max_id
+                FROM (
+                    SELECT id, edi_type, external_collaboration_partner,
+                           CASE WHEN edi_type = 'EARNING' AND external_collaboration_partner = 'COMMON_SPECIFICATION'
+                                  AND data_method = 'WEB' AND status = 'VALIDATION_ERROR'
+                                  AND total_lines = 0 AND success_count = 0 AND failed_count = 0
+                                  AND HEX(SUBSTR(debug_message, 1, ?)) = ?
+                                THEN 1 ELSE 0 END AS missing_column
+                    FROM external_collaboration_data
+                    WHERE created_at >= ? AND COALESCE(external_collaboration_partner, '') NOT IN ({$placeholders})
+                ) candidates
+                GROUP BY edi_type, external_collaboration_partner
+            ) m ON m.max_id = d.id",
+            [mb_strlen(self::MISSING_ORDER_PIECES, 'UTF-8'), strtoupper(bin2hex(self::MISSING_ORDER_PIECES)), $since, ...$exclude]);
         $now = $ctx->nowLocal();
         $obs = [];
         foreach ($rows as $r) {
@@ -49,6 +67,6 @@ class ExternalCollaborationCheck extends BusinessCheck
             }
         }
 
-        return new CheckResult($obs ?: [Observation::healthy('直近の外部連携取込はありません。', ['collaboration' => 'none'])]);
+        return new CheckResult($obs ?: [Observation::healthy('直近に監視対象となる外部連携取込はありません。', ['collaboration' => 'none'])]);
     }
 }

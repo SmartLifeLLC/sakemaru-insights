@@ -427,6 +427,84 @@ class BusinessChecksTest extends MonitoringTestCase
         $this->assertArrayNotHasKey('{"collaboration":"DEPOSIT/MOBILE_COLLECT"}', $o, '飛脚分は除外（delivery.external_sync で扱う）');
     }
 
+    private function missingOrderPiecesUpload(array $overrides = []): array
+    {
+        return array_replace([
+            'edi_type' => 'EARNING',
+            'external_collaboration_partner' => 'COMMON_SPECIFICATION',
+            'data_method' => 'WEB',
+            'status' => 'VALIDATION_ERROR',
+            'debug_message' => "Undefined array key \"受注バラ数量\"\r\r#0 example",
+            'created_at' => '2026-11-03 09:00:00',
+        ], $overrides);
+    }
+
+    public function test_single_missing_column_upload_and_repeat_within_lookback(): void
+    {
+        $this->externalTable();
+        $scope = '{"collaboration":"EARNING/COMMON_SPECIFICATION"}';
+        $evaluate = fn (string $at) => $this->outcomes($this->exec(new Core\ExternalCollaborationCheck, $at));
+        $this->sourceInsert('external_collaboration_data', $this->missingOrderPiecesUpload());
+        $this->assertSame(['{"collaboration":"none"}' => 'HEALTHY'], $evaluate('2026-11-03 09:05'));
+
+        $this->sourceInsert('external_collaboration_data', $this->missingOrderPiecesUpload([
+            'status' => 'APPLYING_SUCCESS', 'total_lines' => 2, 'success_count' => 2,
+            'debug_message' => null, 'created_at' => '2026-11-03 10:00:00',
+        ]));
+        $this->assertSame('HEALTHY', $evaluate('2026-11-03 10:05')[$scope]);
+        $this->sourceInsert('external_collaboration_data', $this->missingOrderPiecesUpload(['created_at' => '2026-11-03 11:00:00']));
+        $this->assertSame('VIOLATION', $evaluate('2026-11-03 11:05')[$scope]);
+        $this->assertSame('VIOLATION', $evaluate('2026-11-04 09:00')[$scope]);
+        $this->assertSame('HEALTHY', $evaluate('2026-11-04 09:01')[$scope]);
+    }
+
+    #[\PHPUnit\Framework\Attributes\DataProvider('precedingCollaborationStates')]
+    public function test_single_missing_column_upload_preserves_preceding_result(string $status, string $outcome): void
+    {
+        $this->externalTable();
+        $this->sourceInsert('external_collaboration_data', [
+            $this->missingOrderPiecesUpload(['status' => $status, 'debug_message' => null, 'created_at' => '2026-11-03 06:00:00']),
+            $this->missingOrderPiecesUpload(),
+        ]);
+        $result = $this->exec(new Core\ExternalCollaborationCheck, '2026-11-03 10:00', ['exclude_partners' => []]);
+        $this->assertSame(['{"collaboration":"EARNING/COMMON_SPECIFICATION"}' => $outcome], $this->outcomes($result));
+    }
+
+    public static function precedingCollaborationStates(): array
+    {
+        return [['APPLY_ERROR', 'VIOLATION'], ['APPLY_WAIT', 'WARNING'], ['APPLYING_SUCCESS', 'HEALTHY']];
+    }
+
+    #[\PHPUnit\Framework\Attributes\DataProvider('otherCollaborationErrors')]
+    public function test_other_collaboration_errors_still_alert(array $overrides): void
+    {
+        $this->externalTable();
+        $this->sourceInsert('external_collaboration_data', $this->missingOrderPiecesUpload($overrides));
+        $result = $this->exec(new Core\ExternalCollaborationCheck, '2026-11-03 10:00');
+        $this->assertCount(1, $result->observations);
+        $this->assertSame('VIOLATION', $result->observations[0]->outcome->value);
+    }
+
+    public static function otherCollaborationErrors(): array
+    {
+        return [
+            'API' => [['data_method' => 'API']],
+            'unknown method' => [['data_method' => null]],
+            'other partner' => [['external_collaboration_partner' => 'SUMATYU']],
+            'other type' => [['edi_type' => 'PURCHASE']],
+            'apply error' => [['status' => 'APPLY_ERROR']],
+            'nonzero total' => [['total_lines' => 1]],
+            'nonzero successes' => [['success_count' => 1]],
+            'nonzero failures' => [['failed_count' => 1]],
+            'no diagnostic' => [['debug_message' => null]],
+            'different key' => [['debug_message' => "Undefined array key \"出荷バラ数量\"\r\r#0"]],
+            'different case' => [['debug_message' => "undefined array key \"受注バラ数量\"\r\r#0"]],
+            'longer message' => [['debug_message' => "Undefined array key \"受注バラ数量\" in worker\r\r#0"]],
+            'LF separator' => [['debug_message' => "Undefined array key \"受注バラ数量\"\n\n#0"]],
+            'CRLF separator' => [['debug_message' => "Undefined array key \"受注バラ数量\"\r\n\r\n#0"]],
+        ];
+    }
+
     // ------------------------------------------------------------------ 千里眼
 
     public function test_search_sync_checks(): void
