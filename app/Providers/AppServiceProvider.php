@@ -2,6 +2,8 @@
 
 namespace App\Providers;
 
+use App\Auth\InsightsWebUsers;
+use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\URL;
 use Illuminate\Support\ServiceProvider;
 
@@ -26,6 +28,10 @@ class AppServiceProvider extends ServiceProvider
      */
     public function boot(): void
     {
+        Auth::provider('insights-web-users', static fn ($app, array $config) => new InsightsWebUsers(
+            $app['hash'], $config['model'],
+        ));
+
         // 本番は常に HTTPS（WMS と同じ）。ELB 配下で生成される資産・リンク URL を https にする
         if ($this->app->environment('production')) {
             URL::forceScheme('https');
