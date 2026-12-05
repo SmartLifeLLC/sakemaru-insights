@@ -35,6 +35,11 @@ return [
     |
     */
 
+    'insights_allowed_emails' => array_map(
+        static fn (string $email): string => strtolower(trim($email)),
+        explode(',', (string) env('INSIGHTS_ALLOWED_EMAILS', '')),
+    ),
+
     'guards' => [
         'web' => [
             'driver' => 'session',
@@ -61,7 +66,7 @@ return [
 
     'providers' => [
         'users' => [
-            'driver' => 'eloquent',
+            'driver' => 'insights-web-users',
             'model' => env('AUTH_MODEL', App\Models\User::class),
         ],
 
