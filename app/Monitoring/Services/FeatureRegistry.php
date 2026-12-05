@@ -78,7 +78,7 @@ class FeatureRegistry
 
         // ---- 千里眼 SEARCH ----
         'search.sync' => ['site' => 'SEARCH', 'name' => '検索データの定期更新', 'sort' => 10, 'default' => false,
-            'checks' => ['search.sync_items_full', 'search.sync_item_stocks'],
+            'checks' => ['search.sync_items_full', 'search.sync_item_stocks', 'search.daily_standard_prices'],
             'detect' => ['sql' => 'SELECT 1 FROM srh_search_sync_states LIMIT 1', 'reason' => '検索同期状態（srh_search_sync_states）あり']],
         'search.queue' => ['site' => 'SEARCH', 'name' => 'キュー失敗ジョブ', 'sort' => 80, 'default' => false,
             'checks' => ['search.queue_failed'],
