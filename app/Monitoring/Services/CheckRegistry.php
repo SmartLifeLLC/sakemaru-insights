@@ -56,6 +56,7 @@ class CheckRegistry
         Checks\Core\ExternalCollaborationCheck::class,
         Checks\Core\QueueFailed::class,
         // 千里眼
+        Checks\Search\DailyStandardPricesCheck::class,
         Checks\Search\SyncItemsFullCheck::class,
         Checks\Search\SyncItemStocksCheck::class,
         Checks\Search\QueueFailed::class,
