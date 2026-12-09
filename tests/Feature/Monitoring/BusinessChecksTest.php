@@ -58,7 +58,10 @@ class BusinessChecksTest extends MonitoringTestCase
 
     private function wmsAutoOrderTables(): void
     {
-        $this->sourceTable('wms_warehouse_auto_order_settings', fn ($t) => [$t->id(), $t->unsignedBigInteger('warehouse_id'), $t->boolean('is_auto_order_enabled'), $t->text('replenishment_config')->nullable()]);
+        $this->sourceTable('warehouses', fn ($t) => [$t->id(), $t->unsignedBigInteger('client_id')]);
+        $this->sourceTable('wms_auto_order_controls', fn ($t) => [$t->unsignedBigInteger('client_id'), $t->dateTime('created_at')]);
+        $this->sourceTable('wms_auto_order_events', fn ($t) => [$t->id(), $t->unsignedBigInteger('client_id'), $t->unsignedBigInteger('line_id')->nullable(), $t->string('event'), $t->text('payload'), $t->dateTime('created_at')]);
+        $this->sourceTable('wms_warehouse_auto_order_settings', fn ($t) => [$t->id(), $t->unsignedBigInteger('warehouse_id'), $t->boolean('is_auto_order_enabled'), $t->text('replenishment_config')->nullable(), $t->dateTime('created_at')->nullable(), $t->dateTime('updated_at')->nullable()]);
         $this->sourceTable('wms_auto_order_runs', fn ($t) => [$t->id(), $t->string('slot_key'), $t->boolean('is_preview')->default(0), $t->string('status'), $t->unsignedBigInteger('warehouse_id'), $t->integer('failed_count')->default(0), $t->integer('generated_count')->default(0), $t->integer('held_count')->default(0)]);
     }
 
@@ -100,6 +103,126 @@ class BusinessChecksTest extends MonitoringTestCase
         $this->sourceInsert('wms_auto_order_runs', ['slot_key' => '2026-11-09:01:00', 'status' => 'COMPLETED', 'warehouse_id' => 1]);
         $this->assertSame('VIOLATION', $mon['{"business_date":"2026-11-09","slot":"03:00"}'], '倉庫 2 の 03:00 枠');
         $this->assertSame('HEALTHY', $this->outcomes($this->exec($c, '2026-11-09 04:31'))['{"business_date":"2026-11-09","slot":"01:00"}'], '倉庫 1 だけの 01:00 枠は 1 倉庫で完了');
+    }
+
+    public function test_auto_order_first_enable_and_empty_run(): void
+    {
+        $this->wmsAutoOrderTables();
+        $this->sourceInsert('warehouses', ['id' => 98, 'client_id' => 6]);
+        $this->sourceInsert('wms_auto_order_controls', ['client_id' => 6, 'created_at' => '2026-10-18 18:13:00']);
+        $this->sourceInsert('wms_auto_order_events', ['client_id' => 6, 'event' => 'RESET_SCOPE_FIXED', 'payload' => '{}', 'created_at' => '2026-10-18 18:13:38']);
+        $cfg = ['weekdays' => range(0, 6), 'execution_time' => '10:00'];
+        $saved = '2026-12-09 09:53:06';
+        $this->sourceInsert('wms_warehouse_auto_order_settings', ['warehouse_id' => 98, 'is_auto_order_enabled' => 1, 'replenishment_config' => json_encode($cfg), 'created_at' => '2026-05-05 10:20:38', 'updated_at' => $saved]);
+        // 同じトランザクション内でも、設定行更新と監査記録の時刻は秒をまたぎ得る。
+        $this->warehouseEvent(98, '2026-12-09 09:53:07', true, $cfg);
+        $this->sourceInsert('wms_auto_order_runs', ['warehouse_id' => 98, 'slot_key' => '2026-12-09:10:00', 'status' => 'NO_OP']);
+
+        foreach ([[], ['slots' => ['10:00']]] as $override) {
+            $check = new Wms\AutoOrderRunCheck;
+            $before = $this->exec($check, '2026-12-09 09:54', $override)->observations;
+            $this->assertCount(1, $before);
+            $this->assertSame(['business_date' => '2026-12-08', 'slot' => '10:00'], $before[0]->scope);
+            $this->assertSame('2026-12-08', $before[0]->businessDate);
+            $this->assertSame('HEALTHY', $before[0]->outcome->value);
+            $this->assertSame(0, $before[0]->metrics['enabled_warehouses']);
+            $after = $this->exec($check, '2026-12-09 11:30', $override)->observations;
+            $today = end($after);
+            $this->assertSame('HEALTHY', $today->outcome->value);
+            $this->assertSame(1, $today->metrics['completed_warehouses']);
+            $this->assertSame(1, $today->metrics['NO_OP']);
+            $this->assertSame(0, $today->metrics['generated']);
+        }
+    }
+
+    private function warehouseEvent(int $id, string $time, bool $enabled, array $config): void
+    {
+        $this->sourceInsert('wms_auto_order_events', ['client_id' => 6, 'event' => 'WAREHOUSE_SETTINGS_CHANGED',
+            'created_at' => $time, 'payload' => json_encode(['warehouse_id' => $id, 'enabled' => $enabled, 'config' => $config])]);
+    }
+
+    public function test_auto_order_tracks_old_slots_after_reschedule_and_disable(): void
+    {
+        $this->wmsAutoOrderTables();
+        $early = ['weekdays' => range(0, 6), 'execution_time' => '01:00'];
+        $late = ['weekdays' => range(0, 6), 'execution_time' => '10:00'];
+        $this->warehouseEvent(1, '2026-11-01 00:00:00', true, $early);
+        $this->warehouseEvent(1, '2026-12-08 09:00:00', true, $late);
+        $this->warehouseEvent(1, '2026-12-08 10:16:00', false, $late);
+        $this->sourceInsert('wms_warehouse_auto_order_settings', ['warehouse_id' => 1, 'is_auto_order_enabled' => 0, 'replenishment_config' => json_encode($late), 'updated_at' => '2026-12-08 10:16:00']);
+        $this->sourceInsert('wms_auto_order_runs', ['warehouse_id' => 2, 'slot_key' => '2026-12-08:01:00', 'status' => 'COMPLETED']);
+        $check = new Wms\AutoOrderRunCheck;
+        $result = $this->outcomes($this->exec($check, '2026-12-08 11:30'));
+        $this->assertSame('VIOLATION', $result['{"business_date":"2026-12-08","slot":"01:00"}']);
+        $this->assertSame('VIOLATION', $result['{"business_date":"2026-12-08","slot":"10:00"}']);
+
+        // 午前の本当の未実行は残す。10時直後に解除した場合だけ、その枠に未実行を要求しない。
+        \DB::connection('monitor_source')->table('wms_auto_order_events')->where('created_at', '2026-12-08 10:16:00')->update(['created_at' => '2026-12-08 10:00:10']);
+        $result = $this->outcomes($this->exec($check, '2026-12-08 11:30'));
+        $this->assertSame('HEALTHY', $result['{"business_date":"2026-12-08","slot":"10:00"}']);
+        $this->assertSame('VIOLATION', $result['{"business_date":"2026-12-08","slot":"01:00"}']);
+    }
+
+    public function test_auto_order_reenabled_during_start_window_still_requires_a_run(): void
+    {
+        $this->wmsAutoOrderTables();
+        $cfg = ['weekdays' => [3], 'execution_time' => '10:00'];
+        $this->warehouseEvent(1, '2026-12-01 00:00:00', true, $cfg);
+        $this->warehouseEvent(1, '2026-12-09 10:02:00', false, $cfg);
+        $this->warehouseEvent(1, '2026-12-09 10:03:00', true, $cfg);
+        $this->warehouseEvent(1, '2026-12-09 10:03:00', false, $cfg);
+        $this->warehouseEvent(1, '2026-12-09 10:20:00', true, $cfg);
+        $this->sourceInsert('wms_warehouse_auto_order_settings', ['warehouse_id' => 1, 'is_auto_order_enabled' => 1, 'replenishment_config' => json_encode($cfg), 'updated_at' => '2026-12-09 10:20:00']);
+        $check = new Wms\AutoOrderRunCheck;
+        $this->assertSame('HEALTHY', $this->only($this->exec($check, '2026-12-09 11:30')));
+        $this->warehouseEvent(1, '2026-12-09 10:03:00', true, $cfg);
+        $this->assertSame('VIOLATION', $this->only($this->exec($check, '2026-12-09 11:30')));
+    }
+
+    public function test_auto_order_counts_distinct_expected_warehouses_and_real_failures(): void
+    {
+        $this->wmsAutoOrderTables();
+        foreach ([1, 2] as $id) {
+            $this->sourceInsert('wms_warehouse_auto_order_settings', ['warehouse_id' => $id, 'is_auto_order_enabled' => 1, 'replenishment_config' => json_encode(['weekdays' => [3], 'execution_time' => '10:00'])]);
+        }
+        $run = fn ($id, $status, $extra = []) => $this->sourceInsert('wms_auto_order_runs', $extra + ['warehouse_id' => $id, 'status' => $status, 'slot_key' => '2026-12-09:10:00']);
+        $observe = fn () => $this->exec(new Wms\AutoOrderRunCheck, '2026-12-09 11:30')->observations[0];
+        $run(1, 'COMPLETED');
+        $run(1, 'NO_OP');
+        $run(3, 'COMPLETED', ['generated_count' => 20]);
+        $run(2, 'NO_OP', ['is_preview' => 1]);
+        $this->assertSame('WARNING', $observe()->outcome->value);
+        $this->assertSame(1, $observe()->metrics['completed_warehouses']);
+        $this->assertSame(0, $observe()->metrics['generated']);
+        $run(2, 'NO_OP');
+        $this->assertSame('HEALTHY', $observe()->outcome->value);
+        $run(3, 'PARTIAL', ['failed_count' => 1]);
+        $this->assertSame('WARNING', $observe()->outcome->value);
+    }
+
+    public function test_auto_order_before_first_recorded_save_for_legacy_and_new_warehouses(): void
+    {
+        $this->wmsAutoOrderTables();
+        $this->sourceInsert('wms_auto_order_controls', ['client_id' => 6, 'created_at' => '2026-10-18 18:00:00']);
+        $saved = '2026-12-09 10:00:00';
+        foreach ([1 => '01:00', 2 => '10:00', 3 => '03:00'] as $id => $time) {
+            $this->sourceInsert('warehouses', ['id' => $id, 'client_id' => 6]);
+            $cfg = ['weekdays' => range(0, 6), 'execution_time' => $time];
+            $this->sourceInsert('wms_warehouse_auto_order_settings', ['warehouse_id' => $id, 'is_auto_order_enabled' => 1, 'replenishment_config' => json_encode($cfg),
+                'created_at' => $id === 1 ? '2026-05-01 00:00:00' : '2026-12-01 00:00:00', 'updated_at' => $saved]);
+            if ($id === 3) {
+                continue; // 履歴なしの既存設定を別項目の更新日時だけで対象から落とさない。
+            }
+            $this->warehouseEvent($id, $saved, false, $cfg);
+            $this->warehouseEvent($id, $saved, true, $cfg);
+        }
+        $this->sourceInsert('wms_auto_order_events', ['client_id' => 6, 'event' => 'WAREHOUSE_SETTINGS_CHANGED', 'created_at' => $saved, 'payload' => '{"warehouse_id":2}']);
+        $out = $this->outcomes($this->exec(new Wms\AutoOrderRunCheck, '2026-12-09 09:54'));
+        $this->assertSame('VIOLATION', $out['{"business_date":"2026-12-09","slot":"01:00"}']);
+        $this->assertSame('HEALTHY', $out['{"business_date":"2026-12-08","slot":"10:00"}']);
+        $this->assertSame('VIOLATION', $out['{"business_date":"2026-12-09","slot":"03:00"}']);
+        $out = $this->outcomes($this->exec(new Wms\AutoOrderRunCheck, '2026-12-09 11:30'));
+        $this->assertSame('VIOLATION', $out['{"business_date":"2026-12-09","slot":"10:00"}']);
     }
 
     public function test_wms_auto_order_calc(): void
