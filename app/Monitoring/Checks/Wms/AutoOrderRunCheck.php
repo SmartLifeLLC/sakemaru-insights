@@ -7,11 +7,11 @@ use App\Monitoring\Contracts\CheckDefinition;
 use App\Monitoring\Services\CheckContext;
 use App\Monitoring\Services\CheckResult;
 use App\Monitoring\Services\Observation;
-use Carbon\CarbonImmutable;
+use App\Monitoring\Services\SourceReader;
 
 /**
  * wms.auto_order_run: 自動発注の定時実行（wms_auto_order_runs, slot_key = "YYYY-MM-DD:HH:MM"）。
- * 有効倉庫があるのに slot 時刻＋猶予までに COMPLETED が無い → ERROR。failed_count>0・一部倉庫未完了 → WARNING。preview は除外。
+ * 有効倉庫があるのに slot 時刻＋猶予までに COMPLETED / NO_OP が無い → ERROR。failed_count>0・一部倉庫未完了 → WARNING。preview は除外。
  */
 class AutoOrderRunCheck extends BusinessCheck
 {
@@ -24,90 +24,89 @@ class AutoOrderRunCheck extends BusinessCheck
     public function evaluate(CheckContext $ctx): CheckResult
     {
         $src = $ctx->source();
-        $enabled = (int) $src->scalar('SELECT COUNT(*) FROM wms_warehouse_auto_order_settings WHERE is_auto_order_enabled = 1', [], 0);
-        if ($enabled === 0) {
-            return CheckResult::single(Observation::healthy('自動発注が有効な倉庫はありません（対象なし）。', ['slot' => 'none']));
-        }
         $grace = (int) $ctx->config('grace_minutes', 90);
         $configured = $ctx->config('slots', 'auto');
-        // 予定枠: 既定は倉庫設定から曜日ごとに導出（日曜だけ 22:00 など）。倉庫ごとに異なる場合は枠ごとの対象倉庫数で判定する
         $auto = $configured === 'auto' || $configured === null || $configured === [];
-        [$slots, $warehousesBySlot] = $auto ? $this->slotsFromSettings($src) : [(array) $configured, []];
+        $periods = AutoOrderScheduleHistory::periods($src, $ctx->nowLocal()->subDays(2)->startOfDay()->toDateTimeString());
+        if (! $periods) {
+            return CheckResult::single(Observation::healthy('自動発注が有効な倉庫はありません（対象なし）。', ['slot' => 'none']));
+        }
+        $slots = $upcoming = (array) $configured;
+        if ($auto) {
+            $slots = $upcoming = [];
+            foreach ($periods as $period) {
+                foreach ($period['times'] as $dow => $time) {
+                    $slots[self::DOW[$dow]][] = $time;
+                    if ($period['until'] === null) {
+                        $upcoming[self::DOW[$dow]][] = $time;
+                    }
+                }
+            }
+        }
         if ($slots === []) {
             return CheckResult::single(Observation::healthy('自動発注の予定枠が設定されていません（倉庫設定に実行時刻なし）。', ['slot' => 'none']));
         }
         $obs = [];
         foreach ($this->dueSlots($ctx, $slots, $grace) as $slot) {
-            $key = $slot['date'].':'.$slot['time'];
-            $dow = self::DOW[CarbonImmutable::parse($slot['date'], 'Asia/Tokyo')->dayOfWeek];
-            $enabledForSlot = $auto ? count($warehousesBySlot[$dow][$slot['time']] ?? []) : $enabled;
-            if ($enabledForSlot === 0) {
-                continue; // この曜日・時刻に予定のある倉庫は無い
-            }
-            $enabled = $enabledForSlot;
-            $rows = $src->select('SELECT status, COUNT(*) AS c, COUNT(DISTINCT warehouse_id) AS wh, SUM(failed_count) AS failed, SUM(generated_count) AS generated_total, SUM(held_count) AS held FROM wms_auto_order_runs WHERE slot_key = ? AND is_preview = 0 GROUP BY status', [$key]);
-            $by = [];
-            $completedWh = 0;
-            $failed = 0;
-            $generated = 0;
-            foreach ($rows as $r) {
-                $by[$r->status] = (int) $r->c;
-                if ($r->status === 'COMPLETED') {
-                    $completedWh = (int) $r->wh;
-                }
-                $failed += (int) $r->failed;
-                $generated += (int) $r->generated_total;
-            }
-            $scope = ['business_date' => $slot['date'], 'slot' => $slot['time']];
-            $metrics = ['enabled_warehouses' => $enabled, 'completed_warehouses' => $completedWh, 'generated' => $generated, 'failed' => $failed] + $by;
-            if ($completedWh === 0) {
-                $obs[] = Observation::violation("自動発注 {$slot['date']} {$slot['time']} が予定＋{$grace}分までに完了していません（".($by ? json_encode($by, JSON_UNESCAPED_UNICODE) : '実行記録なし').'）。', $scope, $slot['date'], $metrics, [], 'AUTO_ORDER_NOT_COMPLETED');
-            } elseif ($failed > 0 || $completedWh < $enabled) {
-                $obs[] = Observation::warning("自動発注 {$slot['date']} {$slot['time']} は完了したが、失敗 {$failed} 件・完了倉庫 {$completedWh}/{$enabled}。", $scope, $slot['date'], $metrics, [], 'AUTO_ORDER_PARTIAL');
-            } else {
-                $obs[] = Observation::healthy("自動発注 {$slot['date']} {$slot['time']} は {$completedWh} 倉庫で完了（発注 {$generated} 件）。", $scope, $slot['date'], $metrics);
-            }
+            $obs[] = $this->observeSlot($src, $slot, $periods, $auto, $grace);
         }
         if (! $obs) {
-            $next = $this->nextSlot($ctx, $slots, $grace);
+            $next = $this->nextSlot($ctx, $upcoming, $grace);
             $obs[] = Observation::notDue('次の判定は '.($next ? $next['date'].' '.$next['time'].'＋'.$grace.'分' : '—').'。', ['slot' => 'next']);
         }
 
         return new CheckResult($obs);
     }
 
-    /**
-     * 倉庫設定から予定枠を導出する。蔵の GenerationSchedule::dueSlot と同じ規則:
-     * weekdays（0=日〜6=土）に含まれる曜日だけ、日曜は sunday_execution_time（無ければ execution_time）、他は execution_time。
-     *
-     * @return array{0:array<string,string[]>,1:array<string,array<string,int[]>>} [dow => times, dow => [time => warehouse_ids]]
-     */
-    private function slotsFromSettings(\App\Monitoring\Services\SourceReader $src): array
+    private function observeSlot(SourceReader $src, array $slot, array $periods, bool $auto, int $grace): Observation
     {
-        $rows = $src->select('SELECT warehouse_id, replenishment_config FROM wms_warehouse_auto_order_settings WHERE is_auto_order_enabled = 1 AND replenishment_config IS NOT NULL', []);
-        $byDow = [];
-        $wh = [];
-        foreach ($rows as $r) {
-            $cfg = json_decode((string) $r->replenishment_config, true) ?: [];
-            $weekdays = array_map('intval', (array) ($cfg['weekdays'] ?? []));
-            foreach ($weekdays as $d) {
-                if ($d < 0 || $d > 6) {
-                    continue;
-                }
-                $dow = self::DOW[$d];
-                $time = $d === 0 ? ($cfg['sunday_execution_time'] ?? $cfg['execution_time'] ?? null) : ($cfg['execution_time'] ?? null);
-                if (! is_string($time) || ! preg_match('/^(?:[01]\d|2[0-3]):[0-5]\d$/', $time)) {
-                    continue;
-                }
-                $byDow[$dow][] = $time;
-                $wh[$dow][$time][] = (int) $r->warehouse_id;
+        $date = $slot['date'];
+        $time = $slot['time'];
+        $start = $slot['start']->toDateTimeString();
+        $lastStart = $slot['start']->addMinutes(15)->toDateTimeString();
+        $scheduled = $stillScheduled = [];
+        foreach ($periods as $period) {
+            $id = $period['warehouse'];
+            if ($auto && ($period['times'][$slot['start']->dayOfWeek] ?? null) !== $time) {
+                continue;
+            }
+            if ($period['from'] <= $start && ($period['until'] === null || $start < $period['until'])) {
+                $scheduled[$id] = true;
+            }
+            if ($period['from'] <= $lastStart && ($period['until'] === null || $lastStart < $period['until'])) {
+                $stillScheduled[$id] = true;
             }
         }
-        foreach ($byDow as $dow => $times) {
-            $byDow[$dow] = array_values(array_unique($times));
-            sort($byDow[$dow]);
+        $rows = $src->select('SELECT warehouse_id, status, generated_count, failed_count FROM wms_auto_order_runs WHERE slot_key = ? AND is_preview = 0', [$date.':'.$time]);
+        $completed = $by = $ran = [];
+        $failed = $generated = 0;
+        foreach ($rows as $row) {
+            $failed += (int) $row->failed_count;
+            if (! isset($scheduled[$row->warehouse_id])) {
+                continue;
+            }
+            $ran[$row->warehouse_id] = true;
+            $by[$row->status] = ($by[$row->status] ?? 0) + 1;
+            if (in_array($row->status, ['COMPLETED', 'NO_OP'], true)) {
+                $completed[$row->warehouse_id] = true;
+            }
+            $generated += (int) $row->generated_count;
+        }
+        // WMSは予定から15分間起動できる。その間に枠が解除され、実行記録も無い倉庫は対象外。
+        $expected = count(array_intersect_key($scheduled, $stillScheduled + $ran));
+        $done = count($completed);
+        $scope = ['business_date' => $date, 'slot' => $time];
+        $metrics = ['enabled_warehouses' => $expected, 'completed_warehouses' => $done, 'generated' => $generated, 'failed' => $failed] + $by;
+        if ($expected > 0 && $done === 0) {
+            return Observation::violation("自動発注 {$date} {$time} が予定＋{$grace}分までに完了していません（".($by ? json_encode($by, JSON_UNESCAPED_UNICODE) : '実行記録なし').'）。', $scope, $date, $metrics, [], 'AUTO_ORDER_NOT_COMPLETED');
+        }
+        if ($failed > 0 || $done < $expected) {
+            return Observation::warning("自動発注 {$date} {$time} は失敗 {$failed} 件・完了倉庫 {$done}/{$expected}。", $scope, $date, $metrics, [], 'AUTO_ORDER_PARTIAL');
+        }
+        if ($expected === 0) {
+            return Observation::healthy("自動発注 {$date} {$time} の対象倉庫はありません。", $scope, $date, $metrics);
         }
 
-        return [$byDow, $wh];
+        return Observation::healthy("自動発注 {$date} {$time} は {$done} 倉庫で完了（発注 {$generated} 件）。", $scope, $date, $metrics);
     }
 }
