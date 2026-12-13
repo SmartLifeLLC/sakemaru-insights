@@ -7,6 +7,7 @@ use App\Monitoring\Contracts\CheckDefinition;
 use App\Monitoring\Services\CheckContext;
 use App\Monitoring\Services\CheckResult;
 use App\Monitoring\Services\Observation;
+use Carbon\CarbonImmutable;
 
 /**
  * core.stats_sales_performance: 販売実績集計ラン（stats_sales_performance_runs、completed / failed / expired / 実行中）。
@@ -14,9 +15,12 @@ use App\Monitoring\Services\Observation;
  */
 class SalesPerformanceCheck extends BusinessCheck
 {
+    public const KEY = 'core.stats_sales_performance';
+    public const FAILED = 'SALES_PERFORMANCE_FAILED';
+
     public function definition(): CheckDefinition
     {
-        return new CheckDefinition('core.stats_sales_performance', 'CORE', '販売実績集計', '販売実績集計ランの失敗・停滞', 1, 600, 600, 'RB-14', false, false, 99, true,
+        return new CheckDefinition(self::KEY, 'CORE', '販売実績集計', '販売実績集計ランの失敗・停滞', 1, 600, 600, 'RB-14', false, false, 99, true,
             ['lookback_hours' => 24, 'stall_minutes' => 30], ['lookback_hours', 'stall_minutes']);
     }
 
@@ -26,8 +30,12 @@ class SalesPerformanceCheck extends BusinessCheck
         $since = $this->jst($ctx->nowUtc->subHours((int) $ctx->config('lookback_hours', 24)));
         $stall = $this->jst($ctx->nowUtc->subMinutes((int) $ctx->config('stall_minutes', 30)));
         $obs = [];
-        foreach ($src->select("SELECT id, name, SUBSTR(error_message, 1, 300) AS err, completed_at FROM stats_sales_performance_runs WHERE status = 'failed' AND updated_at >= ? ORDER BY id DESC LIMIT 20", [$since]) as $r) {
-            $obs[] = Observation::violation("販売実績集計 #{$r->id}（".mb_substr((string) $r->name, 0, 40).'）が失敗しました。', ['run_id' => (int) $r->id], null, [], ['error' => $r->err], 'SALES_PERFORMANCE_FAILED');
+        foreach ($src->select("SELECT id, name, SUBSTR(error_message, 1, 300) AS err, updated_at FROM stats_sales_performance_runs WHERE status = 'failed' AND updated_at >= ? ORDER BY id DESC LIMIT 20", [$since]) as $r) {
+            $obs[] = Observation::violation("販売実績集計 #{$r->id}（".mb_substr((string) $r->name, 0, 40).'）が失敗しました。',
+                ['run_id' => (int) $r->id], null, [], [
+                    'error' => $r->err,
+                    'run_updated_at' => CarbonImmutable::parse($r->updated_at, 'Asia/Tokyo')->timestamp,
+                ], self::FAILED);
         }
         $stalled = $src->select("SELECT id, progress_stage, progress_updated_at FROM stats_sales_performance_runs WHERE status NOT IN ('completed', 'failed', 'expired') AND COALESCE(progress_updated_at, started_at, created_at) < ? AND created_at >= ? ORDER BY id DESC LIMIT 20", [$stall, $since]);
         $obs[] = $stalled

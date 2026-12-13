@@ -133,6 +133,114 @@ class IncidentLifecycleTest extends MonitoringTestCase
         $this->assertSame(1, Notification::query()->where('kind', 'RECURRENCE')->where('generation', 2)->count());
     }
 
+    private function salesFailure(int $checkRun, array $evidence, int $salesRun = 42): void
+    {
+        $event = $this->event([
+            'application_code' => 'CORE', 'source_kind' => 'CHECK', 'outcome' => 'VIOLATION',
+            'check_key' => 'core.stats_sales_performance', 'error_code' => 'SALES_PERFORMANCE_FAILED',
+            'run_id' => $checkRun, 'scope' => ['run_id' => $salesRun], 'evidence' => $evidence,
+            'occurred_at' => '2026-11-03T01:00:00Z', 'summary' => '販売実績集計失敗',
+        ]);
+        $this->assertSame([$event['event_id']], $this->ingestor->ingestInternal([$event])['accepted']);
+    }
+
+    private function resolveSalesFailure(): Incident
+    {
+        $i = Incident::sole();
+        $i = $this->incidents->act($i, 'mark_recovered', $i->version, $this->actor(), ['reason' => '確認済み'], 'recover');
+
+        return $this->incidents->act($i, 'resolve', $i->version, $this->actor(),
+            ['cause_category' => 'application_bug', 'action_taken' => '修正', 'verification' => '再集計成功'], 'resolve');
+    }
+
+    public function test_resolved_sales_failure_keeps_its_history_until_a_new_failure(): void
+    {
+        $time = CarbonImmutable::parse('2026-11-03T00:10:00Z')->timestamp;
+        $this->salesFailure(1, ['run_updated_at' => $time - 1]);
+        $this->salesFailure(2, ['run_updated_at' => $time]);
+        $this->assertSame(2, Incident::sole()->occurrence_count);
+        $this->assertSame($time, Incident::sole()->evidence_snapshot_json['evidence']['run_updated_at']);
+        $this->resolveSalesFailure();
+
+        foreach ([3 => 'RESOLVED', 4 => 'CLOSED'] as $checkRun => $status) {
+            $i = Incident::sole();
+            if ($status === 'CLOSED') {
+                $this->incidents->act($i, 'close', $i->version, $this->actor(), [], 'close');
+            }
+            $before = Incident::sole();
+            $this->assertSame($status, $before->workflow_status->value);
+            $events = IncidentEvent::count();
+            $notifications = Notification::count();
+            $this->salesFailure($checkRun, ['run_updated_at' => $time]);
+            $this->salesFailure(1, ['run_updated_at' => $time - 1]);
+            $this->assertSame($before->getAttributes(), Incident::sole()->getAttributes());
+            $this->assertSame($events, IncidentEvent::count());
+            $this->assertSame($notifications, Notification::count());
+        }
+        $this->assertSame(6, LogEntry::where('incident_id', $before->id)->whereNotNull('expires_at')->count());
+
+        // 同一 ID でも業務側の更新が進めば再発。別 ID なら新規案件。
+        $this->salesFailure(5, ['run_updated_at' => $time + 1]);
+        $this->assertSame('OPEN', Incident::sole()->workflow_status->value);
+        $this->assertSame(2, Incident::sole()->generation);
+        $this->assertSame(1, Notification::where('kind', 'RECURRENCE')->count());
+        $this->salesFailure(6, ['run_updated_at' => $time], 43);
+        $this->assertSame(2, Incident::count());
+        $this->assertSame(2, Notification::where('kind', 'NEW')->count());
+    }
+
+    public function test_legacy_sales_failure_uses_last_observation_before_first_new_failure(): void
+    {
+        $this->salesFailure(1, ['error' => 'legacy']);
+        $this->resolveSalesFailure();
+        $seen = CarbonImmutable::parse('2026-11-03T01:00:00Z')->timestamp;
+        $this->salesFailure(2, ['run_updated_at' => $seen - 1]);
+        $this->salesFailure(3, ['run_updated_at' => $seen]);
+        $this->assertSame('RESOLVED', Incident::sole()->workflow_status->value);
+        $this->salesFailure(4, ['run_updated_at' => $seen + 1]);
+        $this->assertSame(2, Incident::sole()->generation);
+    }
+
+    #[\PHPUnit\Framework\Attributes\DataProvider('invalidSalesTimes')]
+    public function test_uncertain_sales_failure_still_notifies(array $evidence): void
+    {
+        $this->salesFailure(1, ['run_updated_at' => 100]);
+        $this->resolveSalesFailure();
+        $this->salesFailure(2, $evidence);
+        $this->assertSame(1, Notification::where('kind', 'RECURRENCE')->count());
+    }
+
+    public static function invalidSalesTimes(): iterable
+    {
+        yield 'missing' => [[]];
+        foreach ([null, 0, -1, '100'] as $time) {
+            yield [['run_updated_at' => $time]];
+        }
+    }
+
+    public function test_other_error_with_same_check_and_scope_is_not_suppressed(): void
+    {
+        $this->salesFailure(1, ['run_updated_at' => 100]);
+        $this->resolveSalesFailure();
+        // 指紋は check_key がある場合、error_code を含まない。
+        $this->ingestor->ingestInternal([$this->event([
+            'application_code' => 'CORE', 'source_kind' => 'CHECK', 'outcome' => 'VIOLATION',
+            'check_key' => 'core.stats_sales_performance', 'error_code' => 'OTHER_FAILURE',
+            'run_id' => 2, 'scope' => ['run_id' => 42], 'evidence' => ['run_updated_at' => 100],
+        ])]);
+        $this->assertSame(2, Incident::sole()->generation);
+        $this->assertSame(1, Notification::where('kind', 'RECURRENCE')->count());
+    }
+
+    public function test_recovery_without_resolution_still_reactivates_sales_failure(): void
+    {
+        $this->salesFailure(1, ['run_updated_at' => 100]);
+        $i = Incident::sole();
+        $this->incidents->act($i, 'mark_recovered', $i->version, $this->actor(), ['reason' => '確認'], 'recover');
+        $this->salesFailure(2, ['run_updated_at' => 100]);
+        $this->assertSame(1, IncidentEvent::where('event_type', 'REACTIVATED')->count());
+    }
+
     public function test_reminders_are_created_once_per_slot_and_cancelled_on_resolve(): void
     {
         $this->ingestor->ingestInternal([$this->event()]);
