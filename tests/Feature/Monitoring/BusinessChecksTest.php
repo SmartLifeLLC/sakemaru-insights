@@ -2,6 +2,8 @@
 
 namespace Tests\Feature\Monitoring;
 
+use App\Models\Monitoring\Check as CheckModel;
+use App\Models\Monitoring\Incident;
 use App\Monitoring\Checks\Core;
 use App\Monitoring\Checks\Delivery;
 use App\Monitoring\Checks\Search;
@@ -10,6 +12,7 @@ use App\Monitoring\Checks\Wms;
 use App\Monitoring\Contracts\Check;
 use App\Monitoring\Services\CheckContext;
 use App\Monitoring\Services\CheckResult;
+use App\Monitoring\Services\CheckRunner;
 use App\Monitoring\Services\SourceReader;
 use Carbon\CarbonImmutable;
 
@@ -493,6 +496,16 @@ class BusinessChecksTest extends MonitoringTestCase
         $o = $this->outcomes($this->exec(new Core\SalesPerformanceCheck, '2026-11-03 10:00'));
         $this->assertSame('VIOLATION', $o['{"run_id":1}']);
         $this->assertSame('WARNING', $o['{"state":"stalled"}']);
+
+        $model = CheckModel::where('check_key', 'core.stats_sales_performance')->sole();
+        $now = CarbonImmutable::parse('2026-11-03T01:00:00Z');
+        $this->assertTrue(app(CheckRunner::class)->execute(
+            $model, new Core\SalesPerformanceCheck, SourceReader::fromConfig(), $now, 'SCHEDULE', [], 'sales-failure',
+        ));
+        $incident = Incident::sole();
+        $this->assertSame('SALES_PERFORMANCE_FAILED', $incident->error_code);
+        $this->assertSame(CarbonImmutable::parse('2026-11-03T00:10:00Z')->timestamp,
+            $incident->evidence_snapshot_json['evidence']['run_updated_at'] ?? null);
 
         $this->sourceTable('closing_processes', fn ($t) => [$t->id(), $t->string('process_type'), $t->date('closing_date')->nullable(), $t->string('status'), $t->integer('error_count')->default(0), $t->integer('total_count')->default(0), $t->text('error_message')->nullable(), $t->dateTime('updated_at')]);
         $this->sourceInsert('closing_processes', [

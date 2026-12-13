@@ -5,6 +5,7 @@ namespace App\Monitoring\Services;
 use App\Models\Monitoring\Incident;
 use App\Models\Monitoring\IncidentEvent;
 use App\Models\Monitoring\Notification;
+use App\Monitoring\Checks\Core\SalesPerformanceCheck;
 use App\Monitoring\Enums\NotificationKind;
 use App\Monitoring\Enums\ObservationState;
 use App\Monitoring\Enums\Severity;
@@ -99,6 +100,10 @@ class IncidentService
             return ['incident' => $incident, 'created' => true, 'changed' => 'created'];
         }
 
+        if ($this->isResolvedSalesFailureReplay($incident, $attrs, $scope)) {
+            return ['incident' => $incident, 'created' => false, 'changed' => 'resolved_same_failure_ignored'];
+        }
+
         // 順序逆転: 古い世代の観測は現在状態へ適用しない（件数だけ加算）
         if ($seq !== null && $incident->last_source_sequence !== null && $seq < (int) $incident->last_source_sequence) {
             $incident->occurrence_count += $delta;
@@ -175,6 +180,32 @@ class IncidentService
         };
 
         return ['incident' => $incident, 'created' => false, 'changed' => $changed];
+    }
+
+    /** 同じ販売実績ランの失敗履歴を再読しただけなら、解決時の状態を保ち、観測ログだけを残す。 */
+    private function isResolvedSalesFailureReplay(Incident $incident, array $attrs, array $scope): bool
+    {
+        if (($attrs['check_key'] ?? null) !== SalesPerformanceCheck::KEY
+            || $attrs['application_code'] !== 'CORE'
+            || ($attrs['error_code'] ?? null) !== SalesPerformanceCheck::FAILED
+            || $incident->error_code !== SalesPerformanceCheck::FAILED
+            || ! in_array($incident->workflow_status, [WorkflowStatus::RESOLVED, WorkflowStatus::CLOSED], true)
+            || ! is_string($scope['run_id'] ?? null)
+            || ! preg_match('/^[1-9][0-9]*$/D', $scope['run_id'])) {
+            return false;
+        }
+
+        // 同一 ID でも再実行後の失敗は再発扱い。導入前の案件だけ最終観測時刻を使う。
+        $updated = $attrs['evidence']['run_updated_at'] ?? null;
+        $evidence = $incident->evidence_snapshot_json['evidence'] ?? [];
+        if (! is_array($evidence)) {
+            return false;
+        }
+        $previous = array_key_exists('run_updated_at', $evidence)
+            ? $evidence['run_updated_at']
+            : $incident->last_seen_at?->timestamp;
+
+        return is_int($updated) && $updated > 0 && is_int($previous) && $updated <= $previous;
     }
 
     /**
