@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
+  <title>乃</title>
+  <circle cx="64" cy="64" r="60" fill="#04745b"/>
+  <path fill="none" stroke="#fff" stroke-width="11" stroke-linecap="round" stroke-linejoin="round"
+        d="M29 32h59l-7 32m3-13h21l-4 37q-1 12-13 12H67M51 33c0 27-5 50-25 65"/>
+</svg>

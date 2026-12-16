@@ -79,7 +79,7 @@
                                 $itemCount = count($group['items']);
                                 $columns = match(true) {
                                     $itemCount > 10 => 3,
-                                    $itemCount >= 5 => 2,
+                                    $itemCount >= 5 || ($tab['id'] === 'sakemaru_series' && $itemCount >= 3) => 2,
                                     default => 1,
                                 };
                             @endphp
@@ -105,12 +105,17 @@
                                         @foreach($group['items'] as $item)
                                             <li>
                                                 <a href="{{ $item['url'] }}"
-                                                   @if(!empty($item['openInSplitView']))
+                                                   @if(!empty($item['openInNewTab']))
+                                                       target="_blank" rel="noopener noreferrer"
+                                                       @click="openTab = null"
+                                                   @elseif(!empty($item['openInSplitView']))
                                                        @click.prevent="$store.splitView.open('{{ $item['url'] }}', '{{ $item['label'] }}', '{{ $group['label'] }}'); openTab = null"
                                                    @endif
                                                    class="group flex items-center gap-1.5 px-1.5 py-0.5 rounded transition-all duration-150 hover:bg-indigo-100 {{ $item['isActive'] ? 'bg-indigo-50' : '' }}">
                                                     <div class="flex flex-shrink-0 p-1 rounded bg-white border border-slate-200 text-slate-500 transition-colors shadow-sm group-hover:bg-indigo-600 group-hover:border-indigo-600 group-hover:text-white {{ $item['isActive'] ? 'text-indigo-600 border-indigo-200' : '' }}">
-                                                        @if(!empty($item['openInSplitView']))
+                                                        @if(isset($item['system']))
+                                                            <img src="/images/bookmarks/{{ $item['system'] }}.svg" width="20" height="20" alt="">
+                                                        @elseif(!empty($item['openInSplitView']))
                                                             <i class="fa-solid fa-table-columns w-3.5 h-3.5 flex items-center justify-center text-[10px]"></i>
                                                         @elseif(isset($item['icon']) && $item['icon'])
                                                             <x-filament::icon
