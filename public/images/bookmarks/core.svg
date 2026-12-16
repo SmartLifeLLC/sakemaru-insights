@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
+  <title>勘</title>
+  <circle cx="64" cy="64" r="60" fill="#ab2713"/>
+  <path fill="none" stroke="#fff" stroke-width="8" stroke-linecap="round" stroke-linejoin="round"
+        d="M25 34h40M32 24v43m25-43v43M32 45h25M32 56h25M23 67h43M30 68v32m0-6h34M42 68c0 7-2 13-9 18m20-18v12q0 5 5 5h7v-6M71 46h35l-3 46q-1 11-10 11H83M85 24c0 36-1 62-20 79"/>
+</svg>

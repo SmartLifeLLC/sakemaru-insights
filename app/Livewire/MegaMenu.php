@@ -3,6 +3,7 @@
 namespace App\Livewire;
 
 use App\Models\ClientSetting;
+use App\Support\SakemaruSeries;
 use Filament\Facades\Filament;
 use Filament\Navigation\NavigationGroup;
 use Filament\Navigation\NavigationItem;
@@ -72,10 +73,7 @@ class MegaMenu extends Component
         }
 
         // 酒丸シリーズ（外部システム）のメニューを追加
-        $sakemaruTab = $this->buildSakemaruSeriesTab();
-        if ($sakemaruTab) {
-            $structure[] = $sakemaruTab;
-        }
+        $structure[] = $this->buildSakemaruSeriesTab();
 
         return $structure;
     }
@@ -83,50 +81,24 @@ class MegaMenu extends Component
     /**
      * 酒丸シリーズの外部システムメニュータブを構築
      */
-    protected function buildSakemaruSeriesTab(): ?array
+    protected function buildSakemaruSeriesTab(): array
     {
-        $appUrl = config('app.url');
-        $parsed = parse_url($appUrl);
-        $scheme = $parsed['scheme'] ?? 'https';
-        $host = $parsed['host'] ?? 'localhost';
-
-        // insights.sakemaru.test → sakemaru.test
-        $baseDomain = preg_replace('/^[^.]+\./', '', $host);
-
-        $sakemaruSystems = [
-            ['label' => '酒丸（基幹システム）', 'subdomain' => null, 'desc' => '基幹業務システム'],
-            ['label' => '酒丸蔵', 'subdomain' => 'wms', 'desc' => '倉庫管理システム'],
-            ['label' => '酒丸千里眼', 'subdomain' => 'search', 'desc' => '高度検索システム'],
-            ['label' => '酒丸乃蓮', 'subdomain' => 'trade', 'desc' => '取引管理システム'],
-            ['label' => '酒丸帳場', 'subdomain' => 'documents', 'desc' => '帳票管理システム'],
-            ['label' => '酒丸飛脚', 'subdomain' => 'delivery', 'desc' => '配送管理システム'],
-            ['label' => '酒丸通い帳', 'subdomain' => 'knowledge', 'desc' => 'ナレッジ管理システム'],
-        ];
-
         $items = [];
-
-        foreach ($sakemaruSystems as $system) {
-            $url = $system['subdomain']
-                ? "{$scheme}://{$system['subdomain']}.{$baseDomain}"
-                : "{$scheme}://{$baseDomain}";
-
-            $items[] = [
-                'label' => $system['label'],
-                'url' => $url,
+        foreach (SakemaruSeries::current()->links('insights', config('app.url')) as $link) {
+            $items[] = $link + [
                 'isActive' => false,
                 'icon' => null,
-                'openInSplitView' => true,
-                'desc' => $system['desc'],
+                'openInNewTab' => true,
             ];
         }
 
         return [
             'id' => 'sakemaru_series',
-            'label' => '酒丸シリーズ',
+            'label' => '酒丸',
             'icon' => 'fa-box',
             'groups' => [
                 [
-                    'label' => '外部システム連携',
+                    'label' => '酒丸シリーズ',
                     'icon' => 'heroicon-o-arrow-top-right-on-square',
                     'items' => $items,
                 ],
