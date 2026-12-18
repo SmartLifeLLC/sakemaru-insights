@@ -6,10 +6,15 @@ use App\Models\Monitoring\Incident;
 use App\Models\Monitoring\LogEntry;
 use App\Models\Monitoring\Notification;
 use App\Models\Monitoring\NotificationAttempt;
+use App\Monitoring\Enums\NotificationKind;
+use App\Monitoring\Enums\ObservationState;
+use App\Monitoring\Enums\WorkflowStatus;
 use App\Monitoring\Services\IncidentQueryService;
+use App\Monitoring\Services\IncidentService;
 use App\Monitoring\Services\LogQueryService;
 use App\Monitoring\Services\NotificationDispatcher;
 use App\Monitoring\Services\ObservationIngestor;
+use App\Monitoring\Services\SlackMessageBuilder;
 use App\Monitoring\Support\Cursor;
 use Carbon\CarbonImmutable;
 use Illuminate\Support\Facades\Http;
@@ -44,6 +49,47 @@ class DispatchAndPagingTest extends MonitoringTestCase
         $this->assertSame('DELIVERED', Notification::sole()->status->value);
         $this->assertSame('DELIVERED', Incident::sole()->last_delivery_status);
         $this->assertSame('OPEN', Incident::sole()->workflow_status->value, 'DELIVERED だけでは ACKNOWLEDGED にならない');
+    }
+
+    public function test_reminder_guidance_matches_current_workflow_and_observation(): void
+    {
+        app(ObservationIngestor::class)->ingestInternal([$this->event()]);
+        $incident = Incident::sole();
+        $notification = Notification::sole();
+        $builder = app(SlackMessageBuilder::class);
+        $this->assertStringNotContainsString('※', $builder->forNotification($notification, $incident, null, null));
+
+        $notification->kind = NotificationKind::REMINDER;
+        foreach (ObservationState::cases() as $state) {
+            foreach (WorkflowStatus::cases() as $workflow) {
+                $incident->observation_state = $state;
+                $incident->workflow_status = $workflow;
+                $text = $builder->forNotification($notification, $incident, null, null);
+                $case = $state->value.' / '.$workflow->value;
+                $this->assertSame($state === ObservationState::ACTIVE && $workflow->isOpenish(), str_contains($text, '※'), $case);
+                $this->assertSame($case === 'ACTIVE / OPEN', str_contains($text, '「確認」を押す'), $case);
+                $this->assertSame(in_array($case, ['ACTIVE / ACKNOWLEDGED', 'ACTIVE / IN_PROGRESS'], true),
+                    str_contains($text, '復旧確認はまだ記録されていません'), $case);
+                $this->assertStringNotContainsString('まだ確認・復旧', $text);
+            }
+        }
+    }
+
+    public function test_reminder_queued_before_acknowledgement_does_not_ask_for_it_again_on_delivery(): void
+    {
+        Http::fake(['hooks.slack.com/*' => Http::response('ok', 200)]);
+        app(ObservationIngestor::class)->ingestInternal([$this->event()]);
+        $incident = Incident::sole();
+        $service = app(IncidentService::class);
+        $later = CarbonImmutable::now('UTC')->addMinutes(31);
+        $this->assertSame(1, $service->processReminders($later));
+        $incident->refresh();
+        $service->act($incident, 'acknowledge', $incident->version, ['id' => 1, 'name' => 'tester'], [], 'ack');
+        $this->dispatcher()->dispatch($later);
+        Http::assertSent(fn ($req) => str_contains($req['text'], '継続')
+            && str_contains($req['text'], '状態: 確認済')
+            && str_contains($req['text'], '復旧確認はまだ記録されていません')
+            && ! str_contains($req['text'], '「確認」を押す'));
     }
 
     public function test_429_respects_retry_after_and_keeps_notification(): void
