@@ -5,6 +5,7 @@ namespace App\Monitoring\Services;
 use App\Models\Monitoring\Incident;
 use App\Models\Monitoring\IncidentEvent;
 use App\Models\Monitoring\Notification;
+use App\Monitoring\Checks\Core\ExternalCollaborationCheck;
 use App\Monitoring\Checks\Core\SalesPerformanceCheck;
 use App\Monitoring\Enums\NotificationKind;
 use App\Monitoring\Enums\ObservationState;
@@ -113,6 +114,7 @@ class IncidentService
         }
 
         $changed = 'updated';
+        $wasExcluded = $incident->isExternalApplyError() && ($attrs['error_code'] ?? null) === ExternalCollaborationCheck::VALIDATION_ERROR;
         $before = ['workflow_status' => $incident->workflow_status->value, 'observation_state' => $incident->observation_state->value, 'generation' => $incident->generation, 'severity' => $incident->severity->value];
 
         if (! $incident->workflow_status->isOpenish()) {
@@ -139,7 +141,12 @@ class IncidentService
             $this->clearChildExpiry($incident);
             $changed = 'recurrence';
         } else {
-            if ($incident->observation_state !== ObservationState::ACTIVE) {
+            // 旧ルールの APPLY_ERROR と同じ指紋でも、検証エラーは新たに通知する。
+            if ($wasExcluded) {
+                $this->queue->cancelPending($incident, 'external_apply_error');
+                $incident->next_reminder_at = $this->firstReminderAt($severity, $now);
+            }
+            if ($incident->observation_state !== ObservationState::ACTIVE || $wasExcluded) {
                 $incident->observation_state = ObservationState::ACTIVE;
                 $incident->recovered_at = null;
                 $changed = 'reactivated';
@@ -159,7 +166,12 @@ class IncidentService
         if (! empty($attrs['evidence']) || ! empty($attrs['metrics'])) {
             $incident->evidence_snapshot_json = $this->snapshot($attrs);
         }
-        if (! empty($attrs['title']) && $changed !== 'updated') {
+        $externalErrorChanged = $incident->check_key === ExternalCollaborationCheck::KEY
+            && isset($attrs['error_code']) && $incident->error_code !== $attrs['error_code'];
+        if ($externalErrorChanged) {
+            $incident->error_code = $attrs['error_code'];
+        }
+        if (! empty($attrs['title']) && ($changed !== 'updated' || $externalErrorChanged)) {
             $incident->title = mb_substr((string) $attrs['title'], 0, 200);
         }
         $incident->version += 1;
@@ -168,7 +180,7 @@ class IncidentService
         $after = ['workflow_status' => $incident->workflow_status->value, 'observation_state' => $incident->observation_state->value, 'generation' => $incident->generation, 'severity' => $incident->severity->value];
         match ($changed) {
             'recurrence' => $this->event($incident, 'RECURRED', null, '解決後に再発', $before, $after, 'recur:'.$fingerprint.':g'.$incident->generation),
-            'reactivated' => $this->event($incident, 'REACTIVATED', null, '復旧後に再検知', $before, $after, 'react:'.$fingerprint.':g'.$incident->generation.':'.$now->getTimestamp()),
+            'reactivated' => $this->event($incident, 'REACTIVATED', null, $wasExcluded ? '通知対象外の APPLY_ERROR から検証エラーに変化' : '復旧後に再検知', $before, $after, 'react:'.$fingerprint.':g'.$incident->generation.':'.$now->getTimestamp()),
             'escalated' => $this->event($incident, 'ESCALATED', null, '重大度が上昇', $before, $after, 'esc:'.$fingerprint.':g'.$incident->generation.':'.$severity->value),
             default => null,
         };
@@ -440,7 +452,7 @@ class IncidentService
             ->limit(200)
             ->get();
         foreach ($rows as $incident) {
-            if ($incident->observation_state !== ObservationState::ACTIVE) {
+            if ($incident->observation_state !== ObservationState::ACTIVE || $incident->isExternalApplyError()) {
                 $incident->next_reminder_at = null;
                 $incident->save();
 

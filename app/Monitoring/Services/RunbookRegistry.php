@@ -10,7 +10,7 @@ use Carbon\CarbonImmutable;
  */
 class RunbookRegistry
 {
-    public const VERSION = 6;
+    public const VERSION = 7;
 
     /** @return array<string,array<string,string>> */
     public static function definitions(): array
@@ -222,13 +222,13 @@ class RunbookRegistry
             ],
             'RB-18' => [
                 'title' => '勘定衆: 外部連携取込の失敗',
-                'symptoms' => '外部連携（EARNING / DEPOSIT / PURCHASE / PAYMENT 等）の最新が VALIDATION_ERROR / APPLY_ERROR、failed_count > 0、APPLY_WAIT が 2 時間超。',
+                'symptoms' => '外部連携（EARNING / DEPOSIT / PURCHASE / PAYMENT 等）の最新が VALIDATION_ERROR、failed_count > 0、APPLY_WAIT が 2 時間超。APPLY_ERROR は失敗行数・経過時間にかかわらず通知対象外。',
                 'impact' => '連携先からの売上・入金・仕入データが取り込まれない、または一部欠落する。',
                 'first_checks' => "1. external_collaboration_data の edi_type / partner / status / total_lines / failed_count / debug_message\n2. 明細テーブルの error_* フラグ（得意先・商品の未登録など）\n3. 連携ファイル・API の到着時刻",
                 'read_only_checks' => '・同じパートナーの直近成功時刻',
-                'decision_steps' => "A. VALIDATION_ERROR → ファイル形式・必須項目の不備（相手先へ確認）\nB. APPLY_ERROR → マスター不備を業務担当が修正\nC. APPLY_WAIT 滞留 → 取込ワーカーの停止",
+                'decision_steps' => "A. VALIDATION_ERROR → ファイル形式・必須項目の不備（相手先へ確認）\nB. 失敗行あり → 明細のエラーを業務担当が確認\nC. APPLY_WAIT 滞留 → 取込ワーカーの停止",
                 'recovery_procedure' => '再適用は勘定衆の外部連携画面から行う。',
-                'verification_steps' => '同じ連携種別の最新が APPLYING_SUCCESS になり、監視が HEALTHY に戻る。',
+                'verification_steps' => '取込成功は同じ連携種別・連携先の最新が APPLYING_SUCCESS であることを確認する。APPLY_ERROR も監視上は HEALTHY になるため、監視結果だけで取込成功と判断しない。',
                 'escalation' => '勘定衆 担当 → 連携先窓口',
                 'prevention_notes' => '共通仕様の売上Web取込で「受注バラ数量」列が欠落し、全件数が0の検証エラーが監視期間（既定24時間）に1件だけなら、その取込を除いて判定する。直前が成功なら同じ連携に正常を記録し、ほかに対象がなければその連携の復旧は記録しない。期間内に同じエラーが2件以上あれば最新の状態を判定する。先の1件が期間外に出ると単発扱いに戻るため、期間をまたいだ再発は連続エラーに数えない。',
             ],
