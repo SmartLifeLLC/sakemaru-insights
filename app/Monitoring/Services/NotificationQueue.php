@@ -92,6 +92,9 @@ class NotificationQueue
 
     private function enqueueRoute(Incident $incident, NotificationKind $kind, string $slot, ?string $routeKey, bool $fallback = false): ?Notification
     {
+        if ($incident->isExternalApplyError()) {
+            return null;
+        }
         // INFO / WARNING は通知しない（AC-04）
         if (! $incident->severity->isErrorOrAbove() && $kind !== NotificationKind::RECOVERY) {
             return null;

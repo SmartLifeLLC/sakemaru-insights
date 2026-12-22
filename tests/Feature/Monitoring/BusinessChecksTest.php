@@ -563,6 +563,22 @@ class BusinessChecksTest extends MonitoringTestCase
         $this->assertArrayNotHasKey('{"collaboration":"DEPOSIT/MOBILE_COLLECT"}', $o, '飛脚分は除外（delivery.external_sync で扱う）');
     }
 
+    public function test_core_external_apply_error_does_not_alert_on_failed_lines_or_age(): void
+    {
+        $this->externalTable();
+        $this->sourceInsert('external_collaboration_data', [
+            ['edi_type' => 'EARNING', 'external_collaboration_partner' => 'LOGILESS', 'status' => 'VALIDATION_ERROR', 'created_at' => '2026-11-03 05:00:00'],
+            ['edi_type' => 'EARNING', 'external_collaboration_partner' => 'LOGILESS', 'status' => 'APPLY_ERROR', 'total_lines' => 1, 'failed_count' => 1, 'created_at' => '2026-11-03 09:00:00'],
+            ['edi_type' => 'PAYMENT', 'external_collaboration_partner' => 'KAISOKU_NET', 'status' => 'APPLY_ERROR', 'failed_count' => 2, 'created_at' => '2026-11-03 06:00:00'],
+        ]);
+        $result = $this->exec(new Core\ExternalCollaborationCheck, '2026-11-03 10:00');
+        $this->assertCount(2, $result->observations);
+        foreach ($result->observations as $observation) {
+            $this->assertSame('HEALTHY', $observation->outcome->value);
+            $this->assertStringContainsString('APPLY_ERROR のため通知対象外', $observation->summary);
+        }
+    }
+
     private function missingOrderPiecesUpload(array $overrides = []): array
     {
         return array_replace([
@@ -608,7 +624,7 @@ class BusinessChecksTest extends MonitoringTestCase
 
     public static function precedingCollaborationStates(): array
     {
-        return [['APPLY_ERROR', 'VIOLATION'], ['APPLY_WAIT', 'WARNING'], ['APPLYING_SUCCESS', 'HEALTHY']];
+        return [['APPLY_ERROR', 'HEALTHY'], ['VALIDATION_ERROR', 'VIOLATION'], ['APPLY_WAIT', 'WARNING'], ['APPLYING_SUCCESS', 'HEALTHY']];
     }
 
     #[\PHPUnit\Framework\Attributes\DataProvider('otherCollaborationErrors')]
@@ -628,7 +644,6 @@ class BusinessChecksTest extends MonitoringTestCase
             'unknown method' => [['data_method' => null]],
             'other partner' => [['external_collaboration_partner' => 'SUMATYU']],
             'other type' => [['edi_type' => 'PURCHASE']],
-            'apply error' => [['status' => 'APPLY_ERROR']],
             'nonzero total' => [['total_lines' => 1]],
             'nonzero successes' => [['success_count' => 1]],
             'nonzero failures' => [['failed_count' => 1]],

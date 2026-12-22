@@ -2,6 +2,7 @@
 
 namespace App\Models\Monitoring;
 
+use App\Monitoring\Checks\Core\ExternalCollaborationCheck;
 use App\Monitoring\Enums\ObservationState;
 use App\Monitoring\Enums\Severity;
 use App\Monitoring\Enums\WorkflowStatus;
@@ -34,6 +35,18 @@ class Incident extends MonitorModel
         'created_at' => 'datetime',
         'updated_at' => 'datetime',
     ];
+
+    /** 旧監視ルールで作成済みの案件。同じ連携の初回と最新でエラー種別が異なる場合がある。 */
+    public function isExternalApplyError(): bool
+    {
+        if ($this->check_key !== ExternalCollaborationCheck::KEY) {
+            return false;
+        }
+
+        $status = $this->evidence_snapshot_json['evidence']['status'] ?? null;
+
+        return $status === null ? $this->error_code === 'EXTERNAL_APPLY_ERROR' : $status === 'APPLY_ERROR';
+    }
 
     public function isUnresolved(): bool
     {

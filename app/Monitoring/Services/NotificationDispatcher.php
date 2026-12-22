@@ -80,6 +80,12 @@ class NotificationDispatcher
 
                 continue;
             }
+            if ($incident?->isExternalApplyError()) {
+                $this->finish($n, NotificationStatus::CANCELLED, null, 'external_apply_error', $now);
+                $stats['cancelled']++;
+
+                continue;
+            }
             if ($incident && (int) $incident->generation !== (int) $n->generation && in_array($n->kind, [NotificationKind::RECOVERY, NotificationKind::REMINDER, NotificationKind::SUPPRESSION_EXPIRED], true)) {
                 $this->finish($n, NotificationStatus::CANCELLED, null, 'stale_generation', $now);
                 $stats['cancelled']++;

@@ -51,6 +51,62 @@ class DispatchAndPagingTest extends MonitoringTestCase
         $this->assertSame('OPEN', Incident::sole()->workflow_status->value, 'DELIVERED だけでは ACKNOWLEDGED にならない');
     }
 
+    public function test_legacy_external_apply_error_stops_pending_and_future_notifications(): void
+    {
+        Http::fake();
+        $ingestor = app(ObservationIngestor::class);
+        $event = [
+            'application_code' => 'CORE', 'source_kind' => 'CHECK', 'check_key' => 'core.external_collaboration',
+            'scope' => ['collaboration' => 'EARNING/LOGILESS'], 'outcome' => 'VIOLATION',
+            'error_code' => 'EXTERNAL_VALIDATION_ERROR', 'summary' => 'VALIDATION_ERROR', 'evidence' => ['status' => 'VALIDATION_ERROR'],
+        ];
+        $ingestor->ingestInternal([$this->event($event + ['run_id' => 1])]);
+        $service = app(IncidentService::class);
+        $later = CarbonImmutable::now('UTC')->addMinutes(31);
+        $this->assertSame(1, $service->processReminders($later));
+
+        // 旧版では初回の error_code が残り、同じ連携の最新の状態だけが証拠に記録される。
+        $incident = Incident::sole();
+        $incident->evidence_snapshot_json = ['evidence' => ['status' => 'APPLY_ERROR']];
+        $incident->save();
+        $this->assertSame(0, $service->processReminders($later->addDay()));
+        $this->assertNull($incident->refresh()->next_reminder_at);
+        $this->assertSame(2, $this->dispatcher()->dispatch($later)['cancelled']);
+        Http::assertNothingSent();
+
+        $ingestor->ingestInternal([$this->event(array_replace($event, [
+            'run_id' => 2, 'outcome' => 'HEALTHY', 'severity' => 'INFO', 'error_code' => null, 'verification_complete' => true,
+            'summary' => 'APPLY_ERROR のため通知対象外', 'evidence' => [],
+        ]))]);
+        $this->assertSame(ObservationState::RECOVERED, $incident->refresh()->observation_state);
+        $this->assertSame(2, Notification::count(), '旧案件の復旧通知も作らない');
+
+        $ingestor->ingestInternal([$this->event($event + ['run_id' => 3])]);
+        $this->assertSame(1, $this->dispatcher()->dispatch()['sent']);
+        Http::assertSent(fn ($req) => str_contains($req['text'], 'VALIDATION_ERROR'));
+    }
+
+    public function test_validation_error_immediately_after_legacy_apply_error_is_not_silenced(): void
+    {
+        Http::fake();
+        $ingestor = app(ObservationIngestor::class);
+        $event = [
+            'application_code' => 'CORE', 'source_kind' => 'CHECK', 'check_key' => 'core.external_collaboration',
+            'scope' => ['collaboration' => 'EARNING/LOGILESS'], 'outcome' => 'VIOLATION',
+        ];
+        $ingestor->ingestInternal([$this->event($event + [
+            'run_id' => 1, 'error_code' => 'EXTERNAL_APPLY_ERROR', 'summary' => 'APPLY_ERROR', 'evidence' => ['status' => 'APPLY_ERROR'],
+        ])]);
+        $this->assertSame(0, Notification::count());
+        $ingestor->ingestInternal([$this->event($event + [
+            'run_id' => 2, 'error_code' => 'EXTERNAL_VALIDATION_ERROR', 'summary' => 'VALIDATION_ERROR', 'evidence' => ['status' => 'VALIDATION_ERROR'],
+        ])]);
+        $this->assertSame('EXTERNAL_VALIDATION_ERROR', Incident::sole()->error_code);
+        $this->assertNotNull(Incident::sole()->next_reminder_at);
+        $this->assertSame(1, $this->dispatcher()->dispatch()['sent']);
+        Http::assertSent(fn ($req) => str_contains($req['text'], 'VALIDATION_ERROR'));
+    }
+
     public function test_reminder_guidance_matches_current_workflow_and_observation(): void
     {
         app(ObservationIngestor::class)->ingestInternal([$this->event()]);
