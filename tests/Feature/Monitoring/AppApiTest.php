@@ -5,8 +5,10 @@ namespace Tests\Feature\Monitoring;
 use App\Filament\Monitor\Pages\AppApi;
 use App\Filament\Monitor\Pages\Dashboard;
 use App\Monitoring\AppApi\Access;
+use App\Monitoring\AppApi\Pairing;
 use App\Monitoring\AppApi\Report;
 use Filament\Facades\Filament;
+use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 use Livewire\Livewire;
@@ -33,13 +35,37 @@ class AppApiTest extends MonitoringTestCase
         ], 'monitoring.deployment.id' => 'test-monitor', 'monitoring.deployment.environment' => 'test', 'auth.insights_allowed_emails' => [$user->email]]);
     }
 
-    private function sendFrames(string $stream, array $records, ?string $nonce = null, ?string $secret = null)
+    public function test_managed_file_is_private_and_preserves_explicit_revocation(): void
+    {
+        $dir = sys_get_temp_dir().'/monitor-test-'.bin2hex(random_bytes(12));
+        $file = $dir.'/.monitor-app-api.json';
+        $config = $dir.'/config/app_api_monitor.php';
+        mkdir($dir.'/config', 0700, true);
+        try {
+            copy(config_path('app_api_monitor.php'), $config);
+            $saved = config('app_api_monitor');
+            $saved['usage'] = null;
+            file_put_contents($file, json_encode($saved, JSON_THROW_ON_ERROR));
+            chmod($file, 0640);
+            $this->assertSame($saved, require $config);
+            chmod($file, 0644);
+            clearstatcache(true, $file);
+            $this->assertNull((require $config)['scope']);
+        } finally {
+            unlink($file);
+            unlink($config);
+            rmdir($dir.'/config');
+            rmdir($dir);
+        }
+    }
+
+    private function sendFrames(string $stream, array $records, ?string $nonce = null, ?string $secret = null, bool $probe = false)
     {
         $path = '/internal/monitor/app-api/v1/'.$stream;
         $stamp = now()->timestamp;
         $nonce ??= bin2hex(random_bytes(16));
         $key = 'api-1-'.$stream;
-        $raw = json_encode(['scope' => config('app_api_monitor.scope'), 'epoch' => config('app_api_monitor.nodes.api-1.epoch'), 'records' => $records]);
+        $raw = json_encode(($probe ? ['probe' => true] : []) + ['scope' => config('app_api_monitor.scope'), 'epoch' => config('app_api_monitor.nodes.api-1.epoch'), 'records' => $records]);
         $sig = hash_hmac('sha256', implode("\n", ['v1', $key, $stamp, $nonce, 'POST', $path, $raw]), $secret ?? config('app_api_monitor.nodes.api-1.'.$stream.'.0'));
 
         return $this->call('POST', $path, [], [], [], ['CONTENT_TYPE' => 'application/json', 'HTTP_X_METER_TIME' => $stamp,
@@ -81,6 +107,10 @@ class AppApiTest extends MonitoringTestCase
         $s = $base + ['kind' => 'state', 'seq' => 1, 'registration' => 'absent', 'running' => null, 'manifest' => null, 'checked' => null, 'uptime' => 240,
             'timer' => 'enabled_active', 'service' => 'inactive', 'permit' => 'allowed', 'loss' => 0];
         $this->sendFrames('recovery', [$s])->assertOk();
+        $this->sendFrames('recovery', [['seq' => 2] + $s])->assertOk();
+        $this->sendFrames('recovery', [$s])->assertStatus(409);
+        $this->assertTrue(Report::nodes()['api-1']['fresh']);
+        $s['seq'] = 2;
         $guard = ['seq' => 1, 'phase' => 'guard', 'outcome' => 'step'] + $event;
         $verified = ['seq' => 2, 'phase' => 'verified', 'outcome' => 'verified'] + $event;
         $this->sendFrames('recovery', [$guard, $verified])->assertOk();
@@ -151,9 +181,57 @@ class AppApiTest extends MonitoringTestCase
             ->set('tab', 'recovery')->assertSee('復元と登録の履歴');
         config(['app_api_monitor.recovery' => null]);
         $view->call('$refresh')->assertForbidden();
-        Livewire::test(AppApi::class)->assertDontSee('サーバーの現況')->call('inspect',1)->assertForbidden();
+        Livewire::test(AppApi::class)->assertDontSee('サーバーの現況')->call('inspect', 1)->assertForbidden();
         config(['app_api_monitor.usage' => null]);
         $this->get('/monitor/app-api')->assertForbidden();
         Livewire::test(Dashboard::class)->assertDontSee('アプリAPIへ')->assertDontSee('アプリAPI');
+    }
+
+    public function test_pairing_is_https_single_use_scoped_and_opaque(): void
+    {
+        config(['app.debug' => false]);
+        $url = '/internal/monitor/app-api/v1/pair';
+        $call = fn ($raw, $tls = true) => $this->call('POST', ($tls ? 'https' : 'http').'://localhost'.$url, [], [], [], ['CONTENT_TYPE' => 'application/octet-stream'], $raw);
+        $issue = fn () => hex2bin(substr(Pairing::issue('1', 'monitor.example.org'), 5, 64));
+        $key = $issue();
+        $raw = 'api-1 '.hash('sha256', $key);
+        $call($raw, false)->assertForbidden();
+        $call(str_replace('api-1', 'api-2', $raw))->assertForbidden();
+        $call('api-1 '.str_repeat('0', 64))->assertForbidden();
+        config(['app_api_monitor.nodes.api-1.epoch' => str_repeat('d', 32)]);
+        $call($raw)->assertForbidden();
+        config(['app_api_monitor.nodes.api-1.epoch' => str_repeat('e', 32)]);
+        $res = $call($raw)->assertOk();
+        $this->assertStringContainsString('no-store', $res->headers->get('cache-control'));
+        $box = base64_decode($res->getContent(), true);
+        $this->assertFalse(sodium_crypto_secretbox_open(substr($box, 24), substr($box, 0, 24), random_bytes(32)));
+        $cfg = json_decode(sodium_crypto_secretbox_open(substr($box, 24), substr($box, 0, 24), $key), true);
+        $this->assertSame('1', $cfg['node']);
+        $this->assertSame(str_repeat('a', 64), $cfg['recovery']);
+        $this->assertSame(str_repeat('b', 64), $cfg['usage']);
+        $this->assertSame('monitor.example.org', $cfg['host']);
+        $call($raw)->assertForbidden();
+        $previous = $issue();
+        $key = $issue();
+        $call('api-1 '.hash('sha256', $previous))->assertForbidden();
+        $q = DB::connection('monitor_store')->table('monitor_secrets')->where('secret_key', Pairing::ticketKey('api-1'));
+        $ticket = json_decode(Crypt::decryptString($q->value('value_encrypted')), true);
+        $ticket['until'] = time() - 1;
+        $q->update(['value_encrypted' => Crypt::encryptString(json_encode($ticket))]);
+        $call('api-1 '.hash('sha256', $key))->assertForbidden();
+    }
+
+    public function test_probes_authenticate_without_adding_records(): void
+    {
+        foreach (['recovery', 'usage'] as $stream) {
+            $this->sendFrames($stream, [], probe: true)->assertOk();
+            $this->sendFrames($stream, [], secret: 'wrong', probe: true)->assertUnauthorized();
+            $this->sendFrames($stream, [])->assertStatus(422);
+            $this->sendFrames($stream, [$this->usage(10)], probe: true)->assertStatus(422);
+        }
+        $this->assertSame(0, Report::timeSeries()['metrics']['frames']);
+        $this->assertFalse(Report::nodes()['api-1']['fresh']);
+        $this->assertCount(0, Report::history('', '', 0)['records']);
+        $this->artisan('monitor:setup-api plan')->assertFailed();
     }
 }

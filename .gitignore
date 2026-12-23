@@ -26,3 +26,5 @@ Thumbs.db
 __pycache__/
 .claude/
 /Claude outputs/
+/.monitor-app-api.json
+/.monitor-app-api-*

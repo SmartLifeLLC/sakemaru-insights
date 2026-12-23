@@ -1,0 +1,104 @@
+#!/usr/bin/env bash
+# Manual rollout on an existing Insights installation. No unrelated migrations.
+set -euo pipefail
+stop() { echo "STOP: $1" >&2; exit 1; }
+cd -P -- "$(dirname -- "$0")/../.."
+[[ $# == 0 && $(id -u) != 0 && -t 0 && -t 1 && -f .env && -d .git ]] ||
+    stop '既設の算盤の作業場所で配備担当者の対話端末から実行してください'
+[[ $PWD == /var/www/sakemaru-insights || $PWD == /var/www/hana/sakemaru-insights ]] ||
+    stop '算盤の設置先を確認してください'
+lock=/tmp/sakemaru-insights-deploy.lock
+[[ ! -L $lock && ( ! -e $lock || ( -f $lock && -O $lock ) ) ]] || stop '配備ロックの所有者を確認してください'
+exec 9>>"$lock"
+flock -n 9 || stop '別の配備が実行中です'
+[[ ! -e storage/framework/down && $(git branch --show-current) == deploy/hana && -z $(git status --porcelain) ]] ||
+    stop 'メンテナンス中・別ブランチ・作業差分を確認してください'
+case "$(git remote get-url origin | sed 's/\.git$//')" in
+    git@github.com:SmartLifeLLC/sakemaru-insights|https://github.com/SmartLifeLLC/sakemaru-insights|ssh://git@github.com/SmartLifeLLC/sakemaru-insights) ;;
+    *) stop '算盤のoriginを確認してください' ;;
+esac
+for tool in composer npm php systemctl sudo; do command -v "$tool" >/dev/null || stop "$tool が必要です"; done
+rev=$(git rev-parse HEAD)
+[[ $rev == "$(git ls-remote --heads origin refs/heads/deploy/hana | cut -f1)" ]] || stop 'deploy/hanaを先に同期してください'
+sudo -v
+meta=$(php artisan monitor:setup-api plan --no-ansi) || stop '監視の配置設定を確認してください'
+[[ $meta =~ ^([a-zA-Z0-9_-]+)[[:space:]](owner|web)$ ]] || stop '配置IDを取得できません'
+deployment=${BASH_REMATCH[1]}
+role=${BASH_REMATCH[2]}
+timer="sakemaru-api-retention@$deployment.timer"
+echo "算盤 $deployment ($role) $rev"
+# Re-running an installed revision should not take down the panel or rotate keys.
+stamp=bootstrap/cache/app-api-setup.version
+if [[ -e "$stamp" ]]; then
+    # A cached grant alone must not re-issue credentials after manual revocation.
+    APP_CONFIG_CACHE="$PWD/bootstrap/cache/.monitor-unbuilt-$$" php artisan monitor:setup-api verify ||
+        stop '保存済みの設定と手元の権限が一致しません。旧設定を再発行しません'
+fi
+if [[ -f "$stamp" && $(cat "$stamp") == "$rev $meta" && -f public/build/manifest.json ]] &&
+   php artisan monitor:setup-api verify && { [[ $role == web ]] || { systemctl is-enabled --quiet "$timer" && systemctl is-active --quiet "$timer"; }; }; then
+    php artisan monitor:setup-api tickets
+    echo "PASS 算盤 設定確認済み $rev"
+    exit 0
+fi
+
+# Ask the operator for input before entering maintenance mode.
+APP_CONFIG_CACHE="$PWD/bootstrap/cache/.monitor-unbuilt-$$" php artisan monitor:setup-api stage
+window=0
+down=0
+paused=()
+restore() {
+    local failed=0
+    if ((down)); then php artisan up || failed=1; down=0; fi
+    if ((${#paused[@]})); then sudo systemctl start "${paused[@]}" || failed=1; paused=(); fi
+    if ((window)); then php artisan monitor:deploy-window end || failed=1; window=0; fi
+    return "$failed"
+}
+trap 'rc=$?; restore || echo "注意: 算盤の保守モードとtimerを確認してください" >&2; exit "$rc"' EXIT
+php artisan monitor:deploy-window start --minutes=30 --reason="アプリAPI監視"
+window=1
+for kind in checks retention health detect advisories collect; do
+    unit="sakemaru-monitor-$kind@$deployment.timer"
+    if systemctl is-active --quiet "$unit"; then paused+=("$unit"); fi
+done
+if systemctl is-active --quiet "$timer"; then paused+=("$timer"); fi
+if ((${#paused[@]})); then sudo systemctl stop "${paused[@]}"; fi
+php artisan down
+down=1
+composer install --no-interaction --no-dev --prefer-dist --optimize-autoloader
+npm ci --include=dev --no-audit --no-fund
+npm run build
+php artisan config:clear
+[[ $(php artisan monitor:setup-api plan --no-ansi) == "$meta" ]] || stop '配置情報が変わりました'
+if [[ $role == owner ]]; then
+    php artisan migrate --database=monitor_store --path=database/migrations/2026_12_23_000001_create_monitor_api.php --force
+fi
+php artisan monitor:setup-api configure
+if [[ -f .monitor-app-api.json ]]; then
+    [[ ! -L .monitor-app-api.json && -O .monitor-app-api.json ]] || stop '監視設定の所有者を確認してください'
+    sudo chgrp www-data .monitor-app-api.json
+    chmod 0640 .monitor-app-api.json
+fi
+(umask 027; php artisan config:cache)
+sudo chgrp www-data bootstrap/cache/config.php
+chmod 0640 bootstrap/cache/config.php
+php artisan route:cache
+php artisan view:cache
+php artisan monitor:setup-api verify
+sudo -u www-data /usr/bin/php artisan monitor:setup-api verify
+if [[ $role == owner ]]; then
+    sed "s|^WorkingDirectory=.*|WorkingDirectory=$PWD|" deploy/monitoring/sakemaru-api-retention@.service |
+        sudo tee /etc/systemd/system/sakemaru-api-retention@.service >/dev/null
+    sudo install -o root -g root -m 0644 deploy/monitoring/sakemaru-api-retention@.timer /etc/systemd/system/
+    sudo systemctl daemon-reload
+    sudo systemctl enable --now "$timer"
+    systemctl is-active --quiet "$timer"
+fi
+for service in notify resources; do
+    unit="sakemaru-monitor-$service@$deployment.service"
+    if systemctl is-active --quiet "$unit"; then sudo systemctl restart "$unit"; fi
+done
+restore
+trap - EXIT
+printf '%s\n' "$rev $meta" > "$stamp"
+php artisan monitor:setup-api tickets
+echo "PASS 算盤 反映完了 $rev"
