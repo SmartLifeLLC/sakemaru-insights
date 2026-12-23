@@ -11,7 +11,7 @@ foreach (['api-1', 'api-2'] as $index => $alias) {
     ];
 }
 
-return [
+$settings = [
     'deployment' => env('MONITOR_APP_DEPLOYMENT'),
     'environment' => env('MONITOR_APP_ENVIRONMENT'),
     'company' => env('MONITOR_APP_COMPANY'),
@@ -20,3 +20,24 @@ return [
     'usage' => env('MONITOR_APP_USAGE_USER_ID'),
     'nodes' => $nodes,
 ];
+
+// Operator-created config is separate from .env. Never combine origins or restore a revoked grant.
+$managed = dirname(__DIR__).'/.monitor-app-api.json';
+if (is_file($managed) && ! is_link($managed) && is_readable($managed) && (fileperms($managed) & 0027) === 0) {
+    $manual = array_filter(array_diff_key($settings, ['nodes' => true]), static fn ($v) => $v !== null);
+    foreach ($nodes as $node) {
+        foreach ([$node['epoch'], ...$node['usage'], ...$node['recovery']] as $value) {
+            if ($value !== null) {
+                $manual[] = $value;
+            }
+        }
+    }
+    if (! $manual) {
+        $saved = json_decode(file_get_contents($managed), true);
+        if (is_array($saved) && ! array_diff_key($settings, $saved)) {
+            return $saved;
+        }
+    }
+}
+
+return $settings;

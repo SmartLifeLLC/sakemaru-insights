@@ -37,9 +37,14 @@ final class Protocol
     {
         $data = json_decode($raw, true, 9, JSON_THROW_ON_ERROR);
         self::require(is_array($data) && json_encode($data, JSON_THROW_ON_ERROR) === $raw);
-        self::keys($data, 'scope epoch records');
+        self::keys($data, 'scope epoch records', 'probe');
         if ($data['scope'] !== config('app_api_monitor.scope') || $epoch !== $data['epoch'] || ! self::hex($epoch, 32)) {
             throw new \UnexpectedValueException;
+        }
+        if (array_key_exists('probe', $data)) {
+            self::require($data['probe'] === true && $data['records'] === []);
+
+            return [];
         }
         self::require(is_array($data['records']) && array_is_list($data['records'])
             && count($data['records']) >= 1 && count($data['records']) <= ($stream === 'usage' ? 1 : 32));
@@ -127,7 +132,7 @@ final class Protocol
             self::require(is_bool($r['same']) && self::hex($r['registered'], 40) && self::hex($r['approved'], 64));
             foreach ([$r['previous'], $r['attempted']] as $pair) {
                 self::require($pair === null || (is_array($pair) && array_is_list($pair) && count($pair) === 2
-                    && self::hex($pair[0],40) && self::hex($pair[1],64)));
+                    && self::hex($pair[0], 40) && self::hex($pair[1], 64)));
             }
         }
     }
