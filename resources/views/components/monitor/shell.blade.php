@@ -6,6 +6,8 @@
         'WORKSPACE' => [
             ['dashboard', 'grid', 'ダッシュボード', \App\Filament\Monitor\Pages\Dashboard::getUrl()],
             ['services', 'server', 'サービス一覧', \App\Filament\Monitor\Pages\Services::getUrl()],
+            ... (\App\Filament\Monitor\Pages\AppApi::canAccess()
+                ? [['app-api', 'api', 'アプリAPI', \App\Filament\Monitor\Pages\AppApi::getUrl()]] : []),
             ['analytics', 'chart', '統計・比較', \App\Filament\Monitor\Pages\Analytics::getUrl()],
         ],
         'MONITORING' => [
@@ -38,7 +40,7 @@
                 <div class="nav-group">
                     <p class="nav-label">{{ $group }}</p>
                     @foreach ($links as [$key, $ico, $label, $url])
-                        <a class="nav-link {{ $s['nav_key'] === $key ? 'active' : '' }}" href="{{ $url }}" @if ($s['nav_key'] === $key) aria-current="page" @endif wire:navigate.hover>
+                        <a class="nav-link {{ $s['nav_key'] === $key ? 'active' : '' }}" href="{{ $url }}" @if ($s['nav_key'] === $key) aria-current="page" @endif @if ($key !== 'app-api') wire:navigate.hover @endif>
                             {!! Icon::svg($ico) !!}<span>{{ $label }}</span>
                             @if ($key === 'incidents' && $s['open'] > 0)
                                 <span class="nav-badge" aria-label="未解決 {{ $s['open'] }} 件">{{ $s['open'] }}</span>
