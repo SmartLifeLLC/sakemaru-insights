@@ -21,6 +21,19 @@ class Dashboard extends MonitorPage
     #[\Livewire\Attributes\Url]
     public string $nodeRange = '1d';
 
+    public bool $showApi = true;
+
+    public function mount(): void
+    {
+        parent::mount();
+        $this->showApi = (bool)session('monitor_show_api', true);
+    }
+
+    public function updatedShowApi(bool $visible): void
+    {
+        session(['monitor_show_api'=>$visible]);
+    }
+
     public function setNodeRange(string $r): void
     {
         $this->nodeRange = isset(\App\Monitoring\Resources\NodeSeries::LABELS[$r]) ? $r : '1d';
