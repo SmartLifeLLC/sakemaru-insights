@@ -1,0 +1,8 @@
+[Unit]
+Description=App API monitor retention (%i)
+[Timer]
+OnBootSec=12min
+OnUnitActiveSec=15min
+RandomizedDelaySec=60s
+[Install]
+WantedBy=timers.target

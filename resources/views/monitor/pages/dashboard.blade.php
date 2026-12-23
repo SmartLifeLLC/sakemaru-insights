@@ -30,13 +30,13 @@
     <div x-data="{
             hidden: (() => { try { return JSON.parse(localStorage.getItem('sakemaru-monitor-widgets') || '[]') } catch (e) { return [] } })(),
             picker: false,
-            toggle(w) { this.hidden = this.hidden.includes(w) ? this.hidden.filter(x => x !== w) : [...this.hidden, w]; try { localStorage.setItem('sakemaru-monitor-widgets', JSON.stringify(this.hidden)) } catch (e) {} },
+            toggle(w) { if(w==='app-api') this.$wire.set('showApi',!this.shown(w)); this.hidden = this.hidden.includes(w) ? this.hidden.filter(x => x !== w) : [...this.hidden, w]; try { localStorage.setItem('sakemaru-monitor-widgets', JSON.stringify(this.hidden)) } catch (e) {} },
             shown(w) { return ! this.hidden.includes(w) },
             tabs: @js(array_keys($this->sectionTabs())),
             tab: (() => { try { return localStorage.getItem('sakemaru-monitor-dash-tab') || 'incidents' } catch (e) { return 'incidents' } })(),
             setTab(t) { this.tab = t; try { localStorage.setItem('sakemaru-monitor-dash-tab', t) } catch (e) {} },
             current() { return this.shown(this.tab) ? this.tab : (this.tabs.find(t => this.shown(t)) || this.tab) },
-         }" x-on:open-widgets.window="picker = true" wire:poll.{{ (int) config('monitoring.ui.auto_refresh_seconds', 60) }}s.visible>
+         }" x-init="if (shown('app-api') !== $wire.showApi) $wire.set('showApi', shown('app-api'))" x-on:open-widgets.window="picker = true"  wire:poll.{{ (int) config('monitoring.ui.auto_refresh_seconds', 60) }}s.visible>
 
         <div class="dash-top">{{-- 重大障害の帯と KPI 4 枚は固定。以降がスクロール --}}
         @if ($d['critical']->isNotEmpty())
@@ -77,6 +77,9 @@
                 <div class="kpi-meta">送信 {{ number_format($k['notifications_delivered']) }} / 失敗 <span class="{{ $k['notifications_failed'] ? 'bad' : '' }}">{{ number_format($k['notifications_failed']) }}</span></div>
             </div>
         </div>
+        @if ($this->showApi && \App\Filament\Monitor\Pages\AppApi::canAccess())
+            <div x-show="shown('app-api')">@include('monitor.api.summary')</div>
+        @endif
         {{-- KPI 以下はタブ区切り（スクロールを減らす、v2.2）。タブは KPI と一緒に固定 --}}
         <div class="tabs dash-tabs" role="tablist">
             @foreach ($this->sectionTabs() as $key => [$label, $count])
@@ -164,7 +167,7 @@
                 <aside class="drawer" role="dialog" aria-modal="true" aria-label="表示をカスタマイズ" x-on:keydown.escape.window="picker = false">
                     <div class="drawer-top"><h2>表示をカスタマイズ</h2><button type="button" class="icon-btn" x-on:click="picker = false" aria-label="閉じる">{!! Icon::svg('close') !!}</button></div>
                     <p class="drawer-intro">表示するセクションを選びます。設定はこのブラウザーにだけ保存されます（保存できない環境では既定の表示）。</p>
-                    @foreach (['kpi' => ['主要指標', '監視実行数・正常判定率・未解決・通知成功率'], 'trend' => ['異常検知数の推移', '今回と前期間'], 'services' => ['サービスの稼働状況', '24 本の時間バー'], 'flow' => ['処理フロー', '検知から配送結果まで'], 'incidents' => ['対応が必要な問題', '重大度順 5 件'], 'nodes' => ['システム負荷', 'サーバーごとの時系列（2 台横並び）'], 'logs' => ['最新の監視ログ', '5 件']] as $w => [$t, $sub])
+                    @foreach ([...(\App\Filament\Monitor\Pages\AppApi::canAccess() ? ['app-api'=>['アプリAPI','公開許可・利用・応答品質']] : []), 'kpi' => ['主要指標', '監視実行数・正常判定率・未解決・通知成功率'], 'trend' => ['異常検知数の推移', '今回と前期間'], 'services' => ['サービスの稼働状況', '24 本の時間バー'], 'flow' => ['処理フロー', '検知から配送結果まで'], 'incidents' => ['対応が必要な問題', '重大度順 5 件'], 'nodes' => ['システム負荷', 'サーバーごとの時系列（2 台横並び）'], 'logs' => ['最新の監視ログ', '5 件']] as $w => [$t, $sub])
                         <div class="widget-picker"><div><b>{{ $t }}</b><span>{{ $sub }}</span></div><button type="button" class="switch" role="switch" :aria-checked="shown('{{ $w }}') ? 'true' : 'false'" x-on:click="toggle('{{ $w }}')" aria-label="{{ $t }}"></button></div>
                     @endforeach
                     <div class="drawer-actions"><button type="button" class="btn" x-on:click="picker = false">変更せず閉じる</button></div>

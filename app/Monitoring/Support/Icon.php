@@ -6,6 +6,7 @@ namespace App\Monitoring\Support;
 final class Icon
 {
     public const PATHS = [
+        'api' => 'M8 5 2 12l6 7M16 5l6 7-6 7M14 3l-4 18',
         'grid' => 'M3 3h6v6H3z M15 3h6v6h-6z M3 15h6v6H3z M15 15h6v6h-6z', 'pulse' => 'M2 12h5l3-8 4 16 3-8h5', 'chart' => 'M4 3v17h17 M8 14l4-5 4 3 5-7',
         'server' => 'M4 3h16v7H4z M4 14h16v7H4z M7 6.5h.1 M7 17.5h.1 M11 6.5h6 M11 17.5h6', 'alert' => 'M12 3 2 21h20L12 3z M12 9v5 M12 17h.01',
         'logs' => 'M5 3h14v18H5z M8 7h8 M8 11h8 M8 15h5', 'sliders' => 'M5 3v5 M5 12v9 M12 3v10 M12 17v4 M19 3v2 M19 9v12 M2 8h6v4H2z M9 13h6v4H9z M16 5h6v4h-6z',

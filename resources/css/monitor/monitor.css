@@ -1,3 +1,4 @@
+@import './app-api.css';
 /*
  * 算盤 監視（/monitor パネル）のテーマ。デザインモックアップ「酒丸 Monitor」のトークンとコンポーネントを採用（v2 第6.2）。
  * ダーク既定・[data-theme=light] でライト。Filament のモーダル・フォームは Filament 標準 CSS のまま使う。
