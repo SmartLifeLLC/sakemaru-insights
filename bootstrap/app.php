@@ -8,6 +8,8 @@ use Illuminate\Http\Request;
 return Application::configure(basePath: dirname(__DIR__))
     ->withRouting(
         then: static function (): void {
+            \Illuminate\Support\Facades\Route::post('internal/monitor/app-api/v1/pair',
+                \App\Monitoring\AppApi\Pairing::class);
             \Illuminate\Support\Facades\Route::post('internal/monitor/app-api/v1/{stream}',
                 \App\Monitoring\AppApi\Ingest::class)->whereIn('stream', ['recovery', 'usage']);
         },

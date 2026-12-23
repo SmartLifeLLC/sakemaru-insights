@@ -70,7 +70,10 @@ final class Ingest
                     $gap = $r['gap'] ?? 0;
                     unset($r['gap']);
                     if ($r['kind'] === 'state') {
-                        if ($state->epoch === $epoch && $r['seq'] === $state->seq && $state->snapshot !== json_encode($r, JSON_THROW_ON_ERROR)) {
+                        if ($state->epoch === $epoch && $r['seq'] < (int) $state->seq) {
+                            return 409;
+                        }
+                        if ($state->epoch === $epoch && $r['seq'] === (int) $state->seq && $state->snapshot !== json_encode($r, JSON_THROW_ON_ERROR)) {
                             $db->table('monitor_api_nodes')->where('source', $source)->update(['snapshot' => null]);
 
                             return 409;
@@ -89,7 +92,7 @@ final class Ingest
 
                 return 200;
             }, 3);
-            if ($result === 200 && $stream === 'usage' && $records[0]['revision'] > 1) {
+            if ($records && $result === 200 && $stream === 'usage' && $records[0]['revision'] > 1) {
                 Report::invalidate();
             }
 
@@ -164,9 +167,9 @@ final class Ingest
                 Vectors::merge($v, $new);
             }
             $values = ['received' => $now, 'revision' => $seconds === 300 ? $r['revision'] : ($before->revision ?? 0) + 1,
-                'digest' => $digest, 'payload' => json_encode($v,JSON_THROW_ON_ERROR)];
+                'digest' => $digest, 'payload' => json_encode($v, JSON_THROW_ON_ERROR)];
             if ($before) {
-                $query()->where('id',$before->id)->update($values);
+                $query()->where('id', $before->id)->update($values);
             } else {
                 $query()->insert($key + $values);
             }
